@@ -1,244 +1,315 @@
-from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File
-from sqlalchemy.orm import Session
-from pydantic import BaseModel
+"""Đăng ký, đăng nhập, hồ sơ cá nhân, tải ảnh đại diện."""
 import datetime
-import shutil
-import uuid
-from google.oauth2 import id_token
-from google.auth.transport import requests
 import os
-from pathlib import Path
-from dotenv import load_dotenv
+import re
+import secrets
+import uuid
+from typing import Optional
 
-# Load .env from the backend root directory (parent of app/)
-_backend_dir = Path(__file__).resolve().parent.parent.parent
-load_dotenv(_backend_dir / ".env")
+from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile, status
+from google.auth.transport import requests as google_requests
+from google.oauth2 import id_token
+from pydantic import BaseModel, Field, field_validator
+from sqlalchemy import func
+from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.models.models import TaiKhoan, BenhNhan, BacSi, NhanVien
-from app.schemas.schemas import LoginRequest, LoginResponse
-
-router = APIRouter()
-
-GOOGLE_CLIENT_ID = os.environ.get("GOOGLE_CLIENT_ID", "")
-
-class RegisterRequest(BaseModel):
-    username: str
-    password: str
-    email: str
-    full_name: str
-    phone: str
-    gender: str
-    dob: datetime.date
-
-class GoogleLoginRequest(BaseModel):
-    token: str
-
-class UpdateProfileRequest(BaseModel):
-    mat_khau: str = None
-    email: str = None
-    ho_ten: str = None
-    sdt: str = None
-    anh_dai_dien: str = None
+from app.core.gioi_han import GioiHan, lay_ip
+from app.core.security import get_password_hash, kiem_tra_mat_khau, lam_cham_gia, mat_khau_hop_le
+MAT_KHAU_GOOGLE = "google_oauth"  # giá trị đánh dấu tài khoản do Google tạo, chưa tự đặt mật khẩu
+from app.core.tien_ich import bay_gio_vn, tao_ma
+from app.core.xac_thuc import tai_khoan_tu_token, tao_token
+from app.models.models import BacSi, BenhNhan, NhanVien, TaiKhoan
+from app.schemas.schemas import GIOI_TINH, LoginRequest, LoginResponse, SDT as KieuSDT
 
 from fastapi.security import OAuth2PasswordBearer
+
+router = APIRouter()
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login")
 
-def get_current_user_account(token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)):
-    if token.startswith("dummy_token_for_"):
-        ma_tk = token.replace("dummy_token_for_", "")
-        acc = db.query(TaiKhoan).filter(TaiKhoan.MaTaiKhoan == ma_tk).first()
-        if not acc:
-            raise HTTPException(status_code=404, detail="Không tìm thấy tài khoản")
-        return acc
-    raise HTTPException(status_code=401, detail="Xác thực thất bại")
+_DANG_SDT = re.compile(r"^[0-9]{10,11}$")  # dạng tên đăng nhập dành riêng cho tài khoản tạo khi khách đặt lịch bằng SĐT
+_EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+_DUONG_DAN_ANH = re.compile(r"^(https?://[^\s\"'<>\\]+|/uploads/[A-Za-z0-9._-]+)$")
 
-import unicodedata
+# Đăng nhập sai: tối đa 5 lần / 15 phút theo (IP, tên đăng nhập) và 30 lần / 15 phút theo IP.
+# KHÔNG đặt trần theo riêng tên đăng nhập: kẻ xấu sẽ khóa được tài khoản của người khác (từ chối dịch vụ).
+GIOI_HAN_IP_TEN = GioiHan(toi_da=5, cua_so_giay=15 * 60)
+GIOI_HAN_IP = GioiHan(toi_da=30, cua_so_giay=15 * 60)
+GIOI_HAN_DANG_KY = GioiHan(toi_da=10, cua_so_giay=15 * 60)
 
-def normalize_role(role: str) -> str:
-    if not role: return ""
-    return unicodedata.normalize('NFD', role).encode('ascii', 'ignore').decode('utf-8').lower().replace(' ', '')
+
+def _ip(request: Request) -> str:
+    return lay_ip(request)
+
+
+def get_current_user_account(token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)) -> TaiKhoan:
+    return tai_khoan_tu_token(token, db)
+
+
+def _mat_khau_moi(mat_khau: str) -> str:
+    if not mat_khau_hop_le(mat_khau):
+        raise HTTPException(status_code=422, detail="Mật khẩu phải từ 8 ký tự và không quá 72 byte")
+    return get_password_hash(mat_khau)
+
+
+def _kiem_tra_email(email: Optional[str]) -> Optional[str]:
+    if email is None or not email.strip():
+        return None
+    email = email.strip().lower()
+    if len(email) > 100 or not _EMAIL.match(email):
+        raise HTTPException(status_code=422, detail="Email không hợp lệ")
+    return email
+
+
+def _email_da_dung(db: Session, email: str, tru_ma_tk: Optional[str] = None) -> bool:
+    q = db.query(TaiKhoan.MaTaiKhoan).filter(func.lower(TaiKhoan.Email) == email.lower())
+    if tru_ma_tk:
+        q = q.filter(TaiKhoan.MaTaiKhoan != tru_ma_tk)
+    return q.first() is not None
+
+
+# ------------------------------------------------------------------ Ảnh đại diện
+GIOI_HAN_ANH = 2 * 1024 * 1024  # 2MB
+THU_MUC_ANH = os.environ.get("UPLOAD_DIR", "uploads")
+
+
+def _loai_anh(du_lieu: bytes) -> Optional[str]:
+    """Nhận dạng theo nội dung (không tin tên tệp hay Content-Type): trả phần mở rộng hoặc None."""
+    if du_lieu[:3] == b"\xff\xd8\xff":
+        return ".jpg"
+    if du_lieu[:8] == b"\x89PNG\r\n\x1a\n":
+        return ".png"
+    if du_lieu[:4] == b"RIFF" and du_lieu[8:12] == b"WEBP":
+        return ".webp"
+    return None
+
 
 @router.post("/upload-avatar")
-async def upload_avatar(file: UploadFile = File(...)):
-    if not os.path.exists("uploads"):
-        os.makedirs("uploads")
-    ext = file.filename.split(".")[-1]
-    filename = f"{uuid.uuid4()}.{ext}"
-    file_path = os.path.join("uploads", filename)
-    with open(file_path, "wb") as buffer:
-        shutil.copyfileobj(file.file, buffer)
-    # Return the absolute URL pointing to the Render backend
-    return {"url": f"https://nextgen-hms-backend-8r2z.onrender.com/uploads/{filename}"}
+async def upload_avatar(request: Request, file: UploadFile = File(...), tk: TaiKhoan = Depends(get_current_user_account)):
+    du_lieu = await file.read(GIOI_HAN_ANH + 1)
+    if len(du_lieu) > GIOI_HAN_ANH:
+        raise HTTPException(status_code=413, detail="Ảnh quá lớn (tối đa 2MB)")
+    duoi = _loai_anh(du_lieu)
+    if not duoi:
+        raise HTTPException(status_code=415, detail="Chỉ nhận ảnh JPG, PNG hoặc WEBP")
+    os.makedirs(THU_MUC_ANH, exist_ok=True)
+    ten = uuid.uuid4().hex + duoi
+    with open(os.path.join(THU_MUC_ANH, ten), "wb") as f:
+        f.write(du_lieu)
+    goc = os.environ.get("PUBLIC_BASE_URL", "").strip().rstrip("/") or str(request.base_url).rstrip("/")
+    return {"url": "%s/uploads/%s" % (goc, ten)}
+
+
+# ------------------------------------------------------------------ Hồ sơ
+class UpdateProfileRequest(BaseModel):
+    mat_khau: Optional[str] = None
+    mat_khau_cu: Optional[str] = None
+    email: Optional[str] = None
+    ho_ten: Optional[str] = Field(default=None, max_length=100)
+    sdt: Optional[KieuSDT] = None
+    anh_dai_dien: Optional[str] = Field(default=None, max_length=255)
+
+    @field_validator("anh_dai_dien")
+    @classmethod
+    def anh_hop_le(cls, v):
+        if v and not _DUONG_DAN_ANH.match(v):
+            raise ValueError("Đường dẫn ảnh phải bắt đầu bằng http://, https:// hoặc /uploads/")
+        return v
+
+
+def _ho_so_theo_vai_tro(db: Session, tk: TaiKhoan):
+    vai = (tk.VaiTro or "").upper()
+    if vai == "BENHNHAN":
+        return db.query(BenhNhan).filter(BenhNhan.MaTaiKhoan == tk.MaTaiKhoan).first()
+    if vai == "BACSI":
+        return db.query(BacSi).filter(BacSi.MaTaiKhoan == tk.MaTaiKhoan).first()
+    if vai == "NHANVIEN":
+        return db.query(NhanVien).filter(NhanVien.MaTaiKhoan == tk.MaTaiKhoan).first()
+    return None
+
 
 @router.put("/profile")
-def update_profile(req: UpdateProfileRequest, db: Session = Depends(get_db), current_user: TaiKhoan = Depends(get_current_user_account)):
+def update_profile(req: UpdateProfileRequest, request: Request, db: Session = Depends(get_db), current_user: TaiKhoan = Depends(get_current_user_account)):
+    token_moi = None
     if req.mat_khau:
-        current_user.MatKhau = req.mat_khau
+        if current_user.MatKhau != MAT_KHAU_GOOGLE:  # tài khoản Google chưa có mật khẩu thì được đặt lần đầu
+            khoa = (_ip(request), "doi-mk:" + current_user.MaTaiKhoan)
+            GIOI_HAN_IP_TEN.chan_neu_vuot(khoa)
+            dung, _ = kiem_tra_mat_khau(req.mat_khau_cu or "", current_user.MatKhau)
+            if not dung:
+                GIOI_HAN_IP_TEN.ghi(khoa)
+                raise HTTPException(status_code=400, detail="Mật khẩu hiện tại không đúng")
+            GIOI_HAN_IP_TEN.xoa(khoa)
+        current_user.MatKhau = _mat_khau_moi(req.mat_khau)
+        token_moi = tao_token(current_user.MaTaiKhoan, current_user.VaiTro, current_user.MatKhau)  # token cũ hết hiệu lực
     if req.email:
-        # Check if email is used by someone else
-        existing = db.query(TaiKhoan).filter(TaiKhoan.Email == req.email, TaiKhoan.MaTaiKhoan != current_user.MaTaiKhoan).first()
-        if existing:
+        email = _kiem_tra_email(req.email)
+        if _email_da_dung(db, email, current_user.MaTaiKhoan):
             raise HTTPException(status_code=400, detail="Email đã được sử dụng bởi người khác")
-        current_user.Email = req.email
-        
-    # Update linked personal info
+        current_user.Email = email
     if req.ho_ten or req.sdt or req.anh_dai_dien:
-        role_norm = normalize_role(current_user.VaiTro)
-        if "benhnhan" in role_norm or "benh" in role_norm:
-            bn = db.query(BenhNhan).filter(BenhNhan.MaTaiKhoan == current_user.MaTaiKhoan).first()
-            if bn:
-                if req.ho_ten: bn.HoTen = req.ho_ten
-                if req.sdt: bn.SDT = req.sdt
-                if req.anh_dai_dien: bn.AnhDaiDien = req.anh_dai_dien
-        elif "bacsi" in role_norm:
-            bs = db.query(BacSi).filter(BacSi.MaTaiKhoan == current_user.MaTaiKhoan).first()
-            if bs:
-                if req.ho_ten: bs.HoTen = req.ho_ten
-                if req.sdt: bs.SDT = req.sdt
-                if req.anh_dai_dien: bs.AnhDaiDien = req.anh_dai_dien
-        elif "nhanvien" in role_norm:
-            nv = db.query(NhanVien).filter(NhanVien.MaTaiKhoan == current_user.MaTaiKhoan).first()
-            if nv:
-                if req.ho_ten: nv.HoTen = req.ho_ten
-                if req.sdt: nv.SDT = req.sdt
-                if req.anh_dai_dien: nv.AnhDaiDien = req.anh_dai_dien
-
+        ho_so = _ho_so_theo_vai_tro(db, current_user)
+        if ho_so is not None:
+            if req.ho_ten:
+                ho_so.HoTen = req.ho_ten.strip()
+            if req.sdt:
+                ho_so.SDT = req.sdt
+            if req.anh_dai_dien:
+                ho_so.AnhDaiDien = req.anh_dai_dien
     db.commit()
-    return {"message": "Cập nhật hồ sơ thành công"}
+    kq = {"message": "Cập nhật hồ sơ thành công"}
+    if token_moi:
+        kq["access_token"] = token_moi  # phiên hiện tại tiếp tục bằng token này; mọi token cũ bị thu hồi
+    return kq
+
 
 @router.get("/me")
 def get_my_info(db: Session = Depends(get_db), current_user: TaiKhoan = Depends(get_current_user_account)):
-    info = {
-        "MaTaiKhoan": current_user.MaTaiKhoan,
-        "TenDangNhap": current_user.TenDangNhap,
-        "Email": current_user.Email,
-        "VaiTro": current_user.VaiTro,
-        "HoTen": ""
-    }
-    
-    role_norm = normalize_role(current_user.VaiTro)
-    if "benhnhan" in role_norm or "benh" in role_norm:
-        bn = db.query(BenhNhan).filter(BenhNhan.MaTaiKhoan == current_user.MaTaiKhoan).first()
-        if bn: info["HoTen"] = bn.HoTen
-    elif "bacsi" in role_norm:
-        bs = db.query(BacSi).filter(BacSi.MaTaiKhoan == current_user.MaTaiKhoan).first()
-        if bs: info["HoTen"] = bs.HoTen
-    elif "nhanvien" in role_norm:
-        nv = db.query(NhanVien).filter(NhanVien.MaTaiKhoan == current_user.MaTaiKhoan).first()
-        if nv: info["HoTen"] = nv.HoTen
-    else:
+    info = {"MaTaiKhoan": current_user.MaTaiKhoan, "TenDangNhap": current_user.TenDangNhap,
+            "Email": current_user.Email, "VaiTro": current_user.VaiTro, "HoTen": ""}
+    ho_so = _ho_so_theo_vai_tro(db, current_user)
+    if ho_so is not None:
+        info["HoTen"] = ho_so.HoTen
+    elif (current_user.VaiTro or "").upper() == "ADMIN":
         info["HoTen"] = "Admin"
-        
     return info
 
+
+# ------------------------------------------------------------------ Đăng nhập
 @router.post("/login", response_model=LoginResponse)
-def login(login_data: LoginRequest, db: Session = Depends(get_db)):
-    user = db.query(TaiKhoan).filter(TaiKhoan.TenDangNhap == login_data.username).first()
-    
-    if not user or user.MatKhau != login_data.password:
+def login(login_data: LoginRequest, request: Request, db: Session = Depends(get_db)):
+    ten = (login_data.username or "").strip()
+    khoa_ip = (_ip(request), ten.lower()[:100])
+    GIOI_HAN_IP_TEN.chan_neu_vuot(khoa_ip)
+    GIOI_HAN_IP.chan_neu_vuot(_ip(request))
+
+    user = db.query(TaiKhoan).filter(TaiKhoan.TenDangNhap == ten).first()
+    dung, can_bam_lai = (False, False)
+    if user is not None:
+        dung, can_bam_lai = kiem_tra_mat_khau(login_data.password or "", user.MatKhau)
+    else:
+        lam_cham_gia()
+    if not dung:
+        GIOI_HAN_IP_TEN.ghi(khoa_ip)
+        GIOI_HAN_IP.ghi(_ip(request))
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Tên đăng nhập hoặc mật khẩu không đúng")
-    
     if not user.TrangThai:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Tài khoản đã bị khoá")
-    
-    return LoginResponse(
-        access_token=f"dummy_token_for_{user.MaTaiKhoan}",
-        token_type="bearer",
-        role=user.VaiTro,
-        ma_tai_khoan=user.MaTaiKhoan
-    )
+
+    GIOI_HAN_IP_TEN.xoa(khoa_ip)
+    if can_bam_lai:  # mật khẩu cũ dạng văn bản thô: băm ngay sau khi đăng nhập đúng
+        try:
+            user.MatKhau = get_password_hash(login_data.password)
+            db.commit()
+        except ValueError:
+            db.rollback()  # mật khẩu cũ quá dài để băm: vẫn cho đăng nhập, giữ nguyên
+    return LoginResponse(access_token=tao_token(user.MaTaiKhoan, user.VaiTro, user.MatKhau), token_type="bearer",
+                         role=user.VaiTro, ma_tai_khoan=user.MaTaiKhoan)
+
+
+# ------------------------------------------------------------------ Đăng ký
+class RegisterRequest(BaseModel):
+    username: str = Field(min_length=3, max_length=50)
+    password: str
+    email: str
+    full_name: str = Field(min_length=1, max_length=100)
+    phone: KieuSDT
+    gender: str
+    dob: datetime.date
+
+    @field_validator("username")
+    @classmethod
+    def ten_dang_nhap(cls, v):
+        if _DANG_SDT.match(v.strip()):
+            raise ValueError("Tên đăng nhập không được chỉ gồm 10-11 chữ số (dành cho tài khoản đặt lịch bằng số điện thoại)")
+        return v
+
+    @field_validator("gender")
+    @classmethod
+    def gioi_tinh(cls, v):
+        if v not in GIOI_TINH:
+            raise ValueError("Giới tính phải là Nam, Nữ hoặc Khác")
+        return v
+
+    @field_validator("dob")
+    @classmethod
+    def ngay_sinh(cls, v):
+        if v > bay_gio_vn().date():
+            raise ValueError("Ngày sinh không được ở tương lai")
+        return v
+
 
 @router.post("/register")
-def register(req: RegisterRequest, db: Session = Depends(get_db)):
-    # Check if username or email exists
-    if db.query(TaiKhoan).filter(TaiKhoan.TenDangNhap == req.username).first():
+def register(req: RegisterRequest, request: Request, db: Session = Depends(get_db)):
+    GIOI_HAN_DANG_KY.chan_neu_vuot(_ip(request))
+    GIOI_HAN_DANG_KY.ghi(_ip(request))
+    ten = req.username.strip()
+    email = _kiem_tra_email(req.email)
+    if db.query(TaiKhoan).filter(TaiKhoan.TenDangNhap == ten).first():
         raise HTTPException(status_code=400, detail="Tên đăng nhập đã tồn tại")
-        
-    import random
-    ma_tk = f"TK{random.randint(1000, 99999)}"
-    ma_bn = f"BN{random.randint(1000, 99999)}"
-    
-    new_user = TaiKhoan(
-        MaTaiKhoan=ma_tk,
-        TenDangNhap=req.username,
-        MatKhau=req.password,
-        Email=req.email,
-        VaiTro="BENHNHAN",
-        TrangThai=True
-    )
-    
-    new_patient = BenhNhan(
-        MaBenhNhan=ma_bn,
-        MaTaiKhoan=ma_tk,
-        HoTen=req.full_name,
-        NgaySinh=req.dob,
-        GioiTinh=req.gender,
-        SDT=req.phone,
-        TrangThai=True
-    )
-    
-    db.add(new_user)
-    db.add(new_patient)
+    if email and _email_da_dung(db, email):
+        raise HTTPException(status_code=400, detail="Email đã được sử dụng")
+    mat_khau_bam = _mat_khau_moi(req.password)
+
+    ma_tk, ma_bn = tao_ma("TK"), tao_ma("BN")
+    db.add(TaiKhoan(MaTaiKhoan=ma_tk, TenDangNhap=ten, MatKhau=mat_khau_bam, Email=email, VaiTro="BENHNHAN", TrangThai=True))
+    db.flush()
+    db.add(BenhNhan(MaBenhNhan=ma_bn, MaTaiKhoan=ma_tk, HoTen=req.full_name.strip(), NgaySinh=req.dob,
+                    GioiTinh=req.gender, SDT=req.phone, TrangThai=True))
     db.commit()
-    
-    return {"message": "Đăng ký thành công", "username": req.username}
+    return {"message": "Đăng ký thành công", "username": ten}
+
+
+# ------------------------------------------------------------------ Google
+GOOGLE_CLIENT_ID = os.environ.get("GOOGLE_CLIENT_ID", "")
+
+
+class GoogleLoginRequest(BaseModel):
+    token: str
+    # Chỉ cần khi email Google chưa có tài khoản: hồ sơ bệnh nhân v2 bắt buộc có ngày sinh và số điện thoại thật.
+    phone: Optional[KieuSDT] = None
+    dob: Optional[datetime.date] = None
+    gender: Optional[str] = None
+
 
 @router.post("/google-login")
 def google_login(req: GoogleLoginRequest, db: Session = Depends(get_db)):
-    if not GOOGLE_CLIENT_ID:
-        raise HTTPException(
-            status_code=503, 
-            detail="Chức năng đăng nhập Google chưa được cấu hình. Vui lòng liên hệ quản trị viên."
-        )
-    
+    client_id = os.environ.get("GOOGLE_CLIENT_ID", "") or GOOGLE_CLIENT_ID
+    if not client_id:
+        raise HTTPException(status_code=503, detail="Chức năng đăng nhập Google chưa được cấu hình. Vui lòng liên hệ quản trị viên.")
     try:
-        # Xác thực token Google thật
-        idinfo = id_token.verify_oauth2_token(req.token, requests.Request(), GOOGLE_CLIENT_ID)
-        email = idinfo['email']
-        name = idinfo.get('name', 'Google User')
-        picture = idinfo.get('picture', '')
+        idinfo = id_token.verify_oauth2_token(req.token, google_requests.Request(), client_id)
+    except ValueError:
+        raise HTTPException(status_code=401, detail="Token Google không hợp lệ")
+    if idinfo.get("email_verified") is not True or not idinfo.get("email"):
+        raise HTTPException(status_code=401, detail="Email Google chưa được xác minh")
+    email = idinfo["email"].strip().lower()
+    name = (idinfo.get("name") or "Google User")[:100]
 
-        # Check if user exists by email
-        user = db.query(TaiKhoan).filter(TaiKhoan.Email == email).first()
-        if not user:
-            # Create a new patient account automatically
-            import random
-            ma_tk = f"TK{random.randint(10000, 99999)}"
-            ma_bn = f"BN{random.randint(10000, 99999)}"
-            
-            user = TaiKhoan(
-                MaTaiKhoan=ma_tk,
-                TenDangNhap=email.split("@")[0],
-                MatKhau="google_oauth",  # Placeholder - user logs in via Google only
-                Email=email,
-                VaiTro="BENHNHAN",
-                TrangThai=True
-            )
-            
-            patient = BenhNhan(
-                MaBenhNhan=ma_bn,
-                MaTaiKhoan=ma_tk,
-                HoTen=name,
-                GioiTinh="Khác",
-                SDT="",
-                AnhDaiDien=picture,
-                TrangThai=True
-            )
-            db.add(user)
-            db.add(patient)
-            db.commit()
+    user = db.query(TaiKhoan).filter(func.lower(TaiKhoan.Email) == email).first()
+    if not user:
+        if not (req.phone and req.dob and req.gender in GIOI_TINH):
+            raise HTTPException(status_code=428, detail="Cần bổ sung số điện thoại, ngày sinh và giới tính để tạo hồ sơ bệnh nhân (gửi kèm phone, dob, gender)")
+        ten = re.sub(r"[^A-Za-z0-9._-]", "", email.split("@")[0])[:40] or "user"
+        if _DANG_SDT.match(ten) or db.query(TaiKhoan.MaTaiKhoan).filter(TaiKhoan.TenDangNhap == ten).first():
+            ten = "%s.%s" % (ten[:40], secrets.token_hex(3))
+        ma_tk, ma_bn = tao_ma("TK"), tao_ma("BN")
+        # MatKhau = 'google_oauth': không đăng nhập bằng mật khẩu được; chỉ vào bằng Google (hoặc sau khi tự đặt mật khẩu qua hồ sơ).
+        user = TaiKhoan(MaTaiKhoan=ma_tk, TenDangNhap=ten, MatKhau=MAT_KHAU_GOOGLE,
+                        Email=email, VaiTro="BENHNHAN", TrangThai=True)
+        db.add(user)
+        db.flush()
+        pic = idinfo.get("picture") or None
+        db.add(BenhNhan(MaBenhNhan=ma_bn, MaTaiKhoan=ma_tk, HoTen=name, NgaySinh=req.dob, GioiTinh=req.gender, SDT=req.phone,
+                        AnhDaiDien=pic if pic and len(pic) <= 255 else None, TrangThai=True))
+        db.commit()
 
-        if not user.TrangThai:
-            raise HTTPException(status_code=403, detail="Tài khoản đã bị khoá")
-
-        return LoginResponse(
-            access_token=f"dummy_token_for_{user.MaTaiKhoan}",
-            token_type="bearer",
-            role=user.VaiTro,
-            ma_tai_khoan=user.MaTaiKhoan
-        )
-        
-    except ValueError as e:
-        raise HTTPException(status_code=401, detail=f"Token Google không hợp lệ: {str(e)}")
-
+    if user.MatKhau != MAT_KHAU_GOOGLE:
+        # Email Google trùng tài khoản đăng ký bằng mật khẩu: không tự gộp, tránh chiếm tài khoản qua email.
+        raise HTTPException(status_code=409, detail="Email này đã có tài khoản đăng ký bằng mật khẩu, hãy đăng nhập bằng mật khẩu")
+    if not user.TrangThai:
+        raise HTTPException(status_code=403, detail="Tài khoản đã bị khoá")
+    if (user.VaiTro or "").strip().upper() != "BENHNHAN":
+        raise HTTPException(status_code=403, detail="Tài khoản này không được đăng nhập bằng Google")
+    return LoginResponse(access_token=tao_token(user.MaTaiKhoan, user.VaiTro, user.MatKhau), token_type="bearer",
+                         role=user.VaiTro, ma_tai_khoan=user.MaTaiKhoan)

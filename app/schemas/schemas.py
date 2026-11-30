@@ -1,221 +1,205 @@
-from pydantic import BaseModel
-from typing import Optional, List
+"""Schema Pydantic khớp ERD v2. Các kiểu SDT/CCCD phản ánh ràng buộc CHECK ở CSDL để trả 422 thay vì lỗi 500."""
 from datetime import date, time, datetime
 from decimal import Decimal
+from typing import Annotated, Optional
 
-# --- TaiKhoan ---
-class TaiKhoanBase(BaseModel):
-    MaTaiKhoan: str
-    TenDangNhap: str
-    Email: Optional[str] = None
-    VaiTro: str
-    TrangThai: bool
+from pydantic import BaseModel, ConfigDict, StringConstraints
 
-class TaiKhoanCreate(TaiKhoanBase):
-    MatKhau: str
+SDT = Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^[0-9]{10,11}$")]
+CCCD = Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^[0-9]{12}$")]
+GIOI_TINH = ("Nam", "Nữ", "Khác")
+VAI_TRO = ("ADMIN", "BENHNHAN", "BACSI", "NHANVIEN")
 
-class TaiKhoanResponse(TaiKhoanBase):
-    class Config:
-        from_attributes = True
 
-# --- NguoiNha ---
-class NguoiNhaBase(BaseModel):
-    MaNguoiNha: str
-    HoTen: str
-    SDT: str
-    CCCD: Optional[str] = None
-    QuanHe: Optional[str] = None
-    DiaChi: Optional[str] = None
+class _Doc(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
 
-class NguoiNhaResponse(NguoiNhaBase):
-    class Config:
-        from_attributes = True
 
-# --- BenhNhan ---
-class BenhNhanBase(BaseModel):
-    MaBenhNhan: str
-    MaTaiKhoan: Optional[str] = None
-    MaNguoiNha: Optional[str] = None
-    HoTen: str
-    NgaySinh: Optional[date] = None
-    GioiTinh: Optional[str] = None
-    CCCD: Optional[str] = None
-    SDT: Optional[str] = None
-    DiaChi: Optional[str] = None
-    SoBHYT: Optional[str] = None
-    TienSuDiUng: Optional[str] = None
-    TrangThai: bool
-
-class BenhNhanResponse(BenhNhanBase):
-    class Config:
-        from_attributes = True
-
-# --- ChuyenKhoa ---
-class ChuyenKhoaBase(BaseModel):
-    MaChuyenKhoa: str
-    TenChuyenKhoa: str
-    MoTa: Optional[str] = None
-    TrangThai: bool
-
-class ChuyenKhoaResponse(ChuyenKhoaBase):
-    class Config:
-        from_attributes = True
-
-# --- BacSi ---
-class BacSiBase(BaseModel):
-    MaBacSi: str
-    MaTaiKhoan: Optional[str] = None
-    MaChuyenKhoa: Optional[str] = None
-    HoTen: Optional[str] = None
-    HocVi: Optional[str] = None
-    SDT: Optional[str] = None
-    Email: Optional[str] = None
-    TrangThai: bool
-
-class BacSiResponse(BacSiBase):
-    class Config:
-        from_attributes = True
-
-# --- NhanVien ---
-class NhanVienBase(BaseModel):
-    MaNhanVien: str
-    MaTaiKhoan: Optional[str] = None
-    HoTen: Optional[str] = None
-    NgaySinh: Optional[date] = None
-    GioiTinh: Optional[str] = None
-    SDT: Optional[str] = None
-    DiaChi: Optional[str] = None
-    ChucVu: Optional[str] = None
-    TrangThai: bool
-
-class NhanVienResponse(NhanVienBase):
-    class Config:
-        from_attributes = True
-
-# --- PhongKham ---
-class PhongKhamBase(BaseModel):
-    MaPhong: str
-    MaChuyenKhoa: Optional[str] = None
-    TenPhong: Optional[str] = None
-    Tang: Optional[int] = None
-    Khu: Optional[str] = None
-    TrangThai: bool
-
-class PhongKhamResponse(PhongKhamBase):
-    class Config:
-        from_attributes = True
-
-# --- CaKham ---
-class CaKhamBase(BaseModel):
-    MaCaKham: str
-    TenCa: Optional[str] = None
-    GioBatDau: Optional[time] = None
-    GioKetThuc: Optional[time] = None
-    TrangThai: bool
-
-class CaKhamResponse(CaKhamBase):
-    class Config:
-        from_attributes = True
-
-# --- LichPhongKham ---
-class LichPhongKhamBase(BaseModel):
-    MaLichPhong: str
-    MaPhong: Optional[str] = None
-    MaCaKham: Optional[str] = None
-    NgayKham: Optional[date] = None
-    SoLuongToiDa: Optional[int] = None
-    SoLuongDaDat: Optional[int] = 0
-    TrangThai: Optional[str] = None
-
-class LichPhongKhamResponse(LichPhongKhamBase):
-    class Config:
-        from_attributes = True
-
-# --- LichLamViec ---
-class LichLamViecBase(BaseModel):
-    MaLichLamViec: str
-    MaBacSi: Optional[str] = None
-    MaLichPhong: Optional[str] = None
-    TrangThai: Optional[str] = None
-
-class LichLamViecResponse(LichLamViecBase):
-    class Config:
-        from_attributes = True
-
-# --- BangGiaKham ---
-class BangGiaKhamBase(BaseModel):
-    MaBangGia: str
-    MaChuyenKhoa: Optional[str] = None
-    TenDichVu: Optional[str] = None
-    GiaKham: Optional[Decimal] = None
-    TrangThai: bool
-
-class BangGiaKhamResponse(BangGiaKhamBase):
-    class Config:
-        from_attributes = True
-
-# --- DatLichKham ---
-class DatLichKhamBase(BaseModel):
-    MaDatLich: str
-    MaBenhNhan: Optional[str] = None
-    MaLichLamViec: Optional[str] = None
-    MaBangGia: Optional[str] = None
-    NgayDat: Optional[datetime] = None
-    LyDoKham: Optional[str] = None
-    TrangThai: Optional[str] = None
-    LoaiDat: Optional[str] = None
-
-class DatLichKhamResponse(DatLichKhamBase):
-    class Config:
-        from_attributes = True
-
-# --- PhieuKham ---
-class PhieuKhamBase(BaseModel):
-    MaPhieuKham: str
-    MaBenhNhan: Optional[str] = None
-    MaBacSi: Optional[str] = None
-    MaPhong: Optional[str] = None
-    NgayKham: Optional[datetime] = None
-    TrieuChung: Optional[str] = None
-    ChanDoan: Optional[str] = None
-    KetLuan: Optional[str] = None
-    GhiChu: Optional[str] = None
-
-class PhieuKhamResponse(PhieuKhamBase):
-    class Config:
-        from_attributes = True
-
-# --- Thuoc ---
-class ThuocBase(BaseModel):
-    MaThuoc: str
-    TenThuoc: Optional[str] = None
-    DonViTinh: Optional[str] = None
-    GiaThuoc: Optional[Decimal] = None
-    CachDung: Optional[str] = None
-    TrangThai: bool
-
-class ThuocResponse(ThuocBase):
-    class Config:
-        from_attributes = True
-
-# --- DonThuoc ---
-class DonThuocBase(BaseModel):
-    MaDonThuoc: str
-    MaPhieuKham: Optional[str] = None
-    NgayKe: Optional[datetime] = None
-    GhiChu: Optional[str] = None
-
-class DonThuocResponse(DonThuocBase):
-    class Config:
-        from_attributes = True
-
-# --- Login ---
+# --- Xác thực ---
 class LoginRequest(BaseModel):
     username: str
     password: str
+
 
 class LoginResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"
     role: str
     ma_tai_khoan: str
+
+
+# --- Phản hồi (không bao giờ có MatKhau) ---
+class TaiKhoanResponse(_Doc):
+    MaTaiKhoan: str
+    TenDangNhap: str
+    Email: Optional[str] = None
+    VaiTro: str
+    TrangThai: bool
+
+
+class BenhNhanResponse(_Doc):
+    MaBenhNhan: str
+    MaTaiKhoan: Optional[str] = None
+    HoTen: str
+    NgaySinh: date
+    GioiTinh: str
+    CCCD: Optional[str] = None
+    SDT: str
+    DiaChi: Optional[str] = None
+    SoBHYT: Optional[str] = None
+    TienSuDiUng: Optional[str] = None
+    AnhDaiDien: Optional[str] = None
+    TrangThai: bool
+
+
+class NguoiNhaResponse(_Doc):
+    MaNguoiNha: str
+    HoTen: str
+    SDT: str
+    CCCD: Optional[str] = None
+    DiaChi: Optional[str] = None
+
+
+class BenhNhanNguoiNhaResponse(_Doc):
+    MaBenhNhan: str
+    MaNguoiNha: str
+    QuanHe: str
+
+
+class HoSoBenhAnResponse(_Doc):
+    MaHoSo: str
+    MaBenhNhan: str
+    NgayLap: date
+    TienSuBenh: Optional[str] = None
+    GhiChu: Optional[str] = None
+
+
+class ChuyenKhoaResponse(_Doc):
+    MaChuyenKhoa: str
+    TenChuyenKhoa: str
+    MoTa: Optional[str] = None
+    TrangThai: bool
+
+
+class BacSiResponse(_Doc):
+    MaBacSi: str
+    MaTaiKhoan: str
+    MaChuyenKhoa: str
+    HoTen: str
+    HocVi: Optional[str] = None
+    SDT: Optional[str] = None
+    Email: Optional[str] = None
+    AnhDaiDien: Optional[str] = None
+    TrangThai: bool
+
+
+class NhanVienResponse(_Doc):
+    MaNhanVien: str
+    MaTaiKhoan: str
+    HoTen: str
+    NgaySinh: Optional[date] = None
+    GioiTinh: Optional[str] = None
+    SDT: Optional[str] = None
+    DiaChi: Optional[str] = None
+    ChucVu: Optional[str] = None
+    AnhDaiDien: Optional[str] = None
+    TrangThai: bool
+
+
+class PhongKhamResponse(_Doc):
+    MaPhong: str
+    MaChuyenKhoa: str
+    TenPhong: str
+    Tang: Optional[int] = None
+    Khu: Optional[str] = None
+    TrangThai: bool
+
+
+class CaKhamResponse(_Doc):
+    MaCaKham: str
+    TenCa: str
+    GioBatDau: time
+    GioKetThuc: time
+    TrangThai: bool
+
+
+class LichPhongKhamResponse(_Doc):
+    MaLichPhong: str
+    MaPhong: str
+    MaCaKham: str
+    NgayKham: date
+    SoLuongToiDa: int
+    TrangThai: str
+
+
+class LichLamViecResponse(_Doc):
+    MaLichLamViec: str
+    MaBacSi: str
+    MaLichPhong: str
+    TrangThai: str
+
+
+class BangGiaKhamResponse(_Doc):
+    MaBangGia: str
+    MaChuyenKhoa: str
+    TenDichVu: str
+    GiaKham: Decimal
+    TrangThai: bool
+
+
+class DatLichKhamResponse(_Doc):
+    MaDatLich: str
+    MaBenhNhan: str
+    MaLichLamViec: str
+    MaBangGia: str
+    NgayDat: datetime
+    KhungGio: time
+    LyDoKham: Optional[str] = None
+    TrangThai: str
+    LoaiDat: str
+
+
+class PhieuKhamResponse(_Doc):
+    MaPhieuKham: str
+    MaPhieuTiepNhan: str
+    NgayKham: datetime
+    TrieuChung: Optional[str] = None
+    ChanDoan: Optional[str] = None
+    KetLuan: Optional[str] = None
+    GhiChu: Optional[str] = None
+
+
+class ThuocResponse(_Doc):
+    MaThuoc: str
+    TenThuoc: str
+    DonViTinh: str
+    GiaThuoc: Decimal
+    CachDung: Optional[str] = None
+    TrangThai: bool
+
+
+class DonThuocResponse(_Doc):
+    MaDonThuoc: str
+    MaPhieuKham: str
+    NgayKe: datetime
+    GhiChu: Optional[str] = None
+
+
+class HoaDonResponse(_Doc):
+    MaHoaDon: str
+    MaDatLich: str
+    LoaiHoaDon: str
+    TongTien: Decimal
+    NgayLap: datetime
+    NgayThanhToan: Optional[datetime] = None
+    TrangThai: str
+    PhuongThucThanhToan: Optional[str] = None
+
+
+class ChiTietHoaDonResponse(_Doc):
+    MaCTHD: str
+    MaHoaDon: str
+    MaBangGia: Optional[str] = None
+    MaCTDT: Optional[str] = None
+    SoLuong: int
+    DonGia: Decimal

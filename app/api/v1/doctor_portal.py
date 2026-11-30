@@ -1,267 +1,161 @@
-﻿from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy.orm import Session
-from sqlalchemy import desc
-from typing import List, Optional
+"""Cổng bác sĩ: lịch khám, phiếu khám, kê đơn (kèm hóa đơn thuốc), tra cứu bệnh nhân của mình."""
 import datetime
-from pydantic import BaseModel
+from decimal import Decimal
+from typing import List, Optional
+
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.security import OAuth2PasswordBearer
+from pydantic import BaseModel, Field, model_validator
+from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.models.models import (
-    BacSi, DatLichKham, BenhNhan, LichLamViec, LichPhongKham, CaKham,
-    Thuoc, PhieuKham, DonThuoc, ChiTietDonThuoc, PhongKham, BangGiaKham, HoaDon
-)
+from app.core.ho_so import chi_tiet_benh_nhan
+from app.core.tien_ich import bay_gio_vn, tao_ma
+from app.core.xac_thuc import tai_khoan_tu_token
+from app.models.models import (BacSi, BenhNhan, CaKham, ChiTietDonThuoc, ChiTietHoaDon, DatLichKham, DonThuoc, HoaDon,
+                               LichLamViec, LichPhongKham, PhieuKham, PhieuTiepNhan, Thuoc)
 
 router = APIRouter()
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login")
 
-def get_current_doctor(token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)):
-    if token.startswith("dummy_token_for_"):
-        ma_tk = token.replace("dummy_token_for_", "")
-        bs = db.query(BacSi).filter(BacSi.MaTaiKhoan == ma_tk).first()
-        if not bs:
-            raise HTTPException(status_code=404, detail="Không tìm thấy hồ sơ bác sĩ")
-        return bs
-    raise HTTPException(status_code=401, detail="Xác thực thất bại")
+DA_TIEP_NHAN = "Đã tiếp nhận"
+
+
+def get_current_doctor(token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)) -> BacSi:
+    tk = tai_khoan_tu_token(token, db)
+    if (tk.VaiTro or '').upper() != 'BACSI':
+        raise HTTPException(status_code=403, detail='Chỉ tài khoản bác sĩ mới dùng được chức năng này')
+    bs = db.query(BacSi).filter(BacSi.MaTaiKhoan == tk.MaTaiKhoan).first()
+    if not bs:
+        raise HTTPException(status_code=404, detail="Không tìm thấy hồ sơ bác sĩ")
+    if not bs.TrangThai:
+        raise HTTPException(status_code=403, detail="Hồ sơ bác sĩ đã bị khóa")
+    return bs
+
 
 @router.get("/me")
 def get_my_info(doctor: BacSi = Depends(get_current_doctor)):
-    return {
-        "MaBacSi": doctor.MaBacSi,
-        "HoTen": doctor.HoTen,
-        "HocVi": doctor.HocVi,
-        "SDT": doctor.SDT,
-        "AnhDaiDien": doctor.AnhDaiDien
-    }
+    return {"MaBacSi": doctor.MaBacSi, "HoTen": doctor.HoTen, "HocVi": doctor.HocVi, "SDT": doctor.SDT, "AnhDaiDien": doctor.AnhDaiDien}
+
 
 @router.get("/schedule")
 def get_schedule(doctor: BacSi = Depends(get_current_doctor), db: Session = Depends(get_db)):
-    # Lấy lịch khám của bác sĩ này
-    llv_list = db.query(LichLamViec).filter(LichLamViec.MaBacSi == doctor.MaBacSi).all()
-    ma_llv_list = [llv.MaLichLamViec for llv in llv_list]
-    
-    # Lấy bệnh nhân đã tiếp nhận (hoặc đã duyệt) thuộc lịch này
-    bookings = db.query(DatLichKham).filter(
-        DatLichKham.MaLichLamViec.in_(ma_llv_list),
-        DatLichKham.TrangThai.in_(["Đã xác nhận", "Hoàn thành"])
-    ).order_by(DatLichKham.NgayDat).all()
-    
-    result = []
-    for b in bookings:
-        bn = db.query(BenhNhan).filter(BenhNhan.MaBenhNhan == b.MaBenhNhan).first()
-        llv = next((l for l in llv_list if l.MaLichLamViec == b.MaLichLamViec), None)
-        lpk = db.query(LichPhongKham).filter(LichPhongKham.MaLichPhong == llv.MaLichPhong).first() if llv else None
-        
-        # Chỉ lấy lịch hôm nay (hoặc gần đây) để dễ test, ở đây sẽ không lọc chặt để có data hiển thị
-        if lpk:
-            ca = db.query(CaKham).filter(CaKham.MaCaKham == lpk.MaCaKham).first()
-            result.append({
-                "MaDatLich": b.MaDatLich,
-                "MaBenhNhan": b.MaBenhNhan,
-                "TenBenhNhan": bn.HoTen if bn else "Không rõ",
-                "GioiTinh": bn.GioiTinh if bn else "",
-                "NgayKham": lpk.NgayKham,
-                "CaKham": ca.TenCa if ca else "",
-                "KhungGio": b.KhungGio,
-                "LyDoKham": b.LyDoKham,
-                "TrangThai": b.TrangThai
-            })
-    return result
+    rows = (db.query(DatLichKham, BenhNhan, LichPhongKham, CaKham, PhieuKham.MaPhieuKham)
+            .join(LichLamViec, LichLamViec.MaLichLamViec == DatLichKham.MaLichLamViec)
+            .join(BenhNhan, BenhNhan.MaBenhNhan == DatLichKham.MaBenhNhan)
+            .join(LichPhongKham, LichPhongKham.MaLichPhong == LichLamViec.MaLichPhong)
+            .join(CaKham, CaKham.MaCaKham == LichPhongKham.MaCaKham)
+            .outerjoin(PhieuTiepNhan, PhieuTiepNhan.MaDatLich == DatLichKham.MaDatLich)
+            .outerjoin(PhieuKham, PhieuKham.MaPhieuTiepNhan == PhieuTiepNhan.MaPhieuTiepNhan)
+            .filter(LichLamViec.MaBacSi == doctor.MaBacSi, DatLichKham.TrangThai.in_(["Đã xác nhận", DA_TIEP_NHAN, "Hoàn thành"]))
+            .order_by(LichPhongKham.NgayKham, DatLichKham.KhungGio).all())
+    return [{"MaDatLich": b.MaDatLich, "MaBenhNhan": b.MaBenhNhan, "TenBenhNhan": bn.HoTen, "GioiTinh": bn.GioiTinh, "NgayKham": lp.NgayKham,
+             "CaKham": ca.TenCa, "KhungGio": b.KhungGio.strftime("%H:%M"), "LyDoKham": b.LyDoKham, "TrangThai": b.TrangThai,
+             "MaPhieuKham": ma_pk} for b, bn, lp, ca, ma_pk in rows]
 
+
+# Bác sĩ chỉ chọn thuốc có sẵn đang hoạt động; thêm thuốc và đặt giá là việc của quản trị (admin_portal).
 @router.get("/medicines")
 def get_medicines(doctor: BacSi = Depends(get_current_doctor), db: Session = Depends(get_db)):
-    thuocs = db.query(Thuoc).filter(Thuoc.TrangThai == True).all()
-    return [{"MaThuoc": t.MaThuoc, "TenThuoc": t.TenThuoc, "DonViTinh": t.DonViTinh} for t in thuocs]
+    return [{"MaThuoc": t.MaThuoc, "TenThuoc": t.TenThuoc, "DonViTinh": t.DonViTinh} for t in db.query(Thuoc).filter(Thuoc.TrangThai.is_(True)).all()]
 
-class CreateMedicineReq(BaseModel):
-    TenThuoc: str
-    DonViTinh: str
-    GiaThuoc: float = 0
-    CachDung: str = ""
-
-@router.post("/medicines")
-def create_medicine(req: CreateMedicineReq, doctor: BacSi = Depends(get_current_doctor), db: Session = Depends(get_db)):
-    import random
-    new_id = f"TH{random.randint(1000,9999)}"
-    new_t = Thuoc(
-        MaThuoc=new_id,
-        TenThuoc=req.TenThuoc,
-        DonViTinh=req.DonViTinh,
-        GiaThuoc=req.GiaThuoc,
-        CachDung=req.CachDung,
-        TrangThai=True
-    )
-    db.add(new_t)
-    db.commit()
-    return {"message": "Thêm thuốc thành công", "Thuoc": {"MaThuoc": new_id, "TenThuoc": req.TenThuoc, "DonViTinh": req.DonViTinh}}
 
 class ConsultationRequest(BaseModel):
     MaDatLich: str
-    TrieuChung: str
-    ChanDoan: str
-    KetLuan: str
+    TrieuChung: Optional[str] = Field(default=None, max_length=255)
+    ChanDoan: Optional[str] = Field(default=None, max_length=255)
+    KetLuan: Optional[str] = Field(default=None, max_length=255)
+
+    @model_validator(mode="after")
+    def co_chan_doan_hoac_ket_luan(self):
+        self.ChanDoan = (self.ChanDoan or "").strip() or None
+        self.KetLuan = (self.KetLuan or "").strip() or None
+        if not self.ChanDoan and not self.KetLuan:
+            raise ValueError("Phiếu khám phải có chẩn đoán hoặc kết luận")
+        return self
+
 
 @router.post("/consultation")
 def create_consultation(req: ConsultationRequest, doctor: BacSi = Depends(get_current_doctor), db: Session = Depends(get_db)):
-    booking = db.query(DatLichKham).filter(DatLichKham.MaDatLich == req.MaDatLich).first()
-    if not booking:
-        raise HTTPException(status_code=404, detail="Lịch khám không tồn tại")
-        
-    llv = db.query(LichLamViec).filter(LichLamViec.MaLichLamViec == booking.MaLichLamViec).first()
-    lpk = db.query(LichPhongKham).filter(LichPhongKham.MaLichPhong == llv.MaLichPhong).first() if llv else None
-    
-    import random
-    new_pk_id = f"PK{random.randint(10000,99999)}"
-    
-    new_pk = PhieuKham(
-        MaPhieuKham=new_pk_id,
-        MaBenhNhan=booking.MaBenhNhan,
-        MaBacSi=doctor.MaBacSi,
-        MaPhong=lpk.MaPhong if lpk else None,
-        NgayKham=datetime.datetime.now(),
-        TrieuChung=req.TrieuChung,
-        ChanDoan=req.ChanDoan,
-        KetLuan=req.KetLuan,
-        GhiChu="Được tạo từ Doctor Portal"
-    )
-    
-    # Đổi trạng thái lịch thành HoanThanh
-    booking.TrangThai = "HoanThanh"
-    db.add(new_pk)
+    """Lập phiếu khám cho lượt đã được tiếp nhận. Trạng thái lượt đặt và phiếu tiếp nhận do trigger CSDL chuyển sang 'Hoàn thành' (RB-42)."""
+    row = (db.query(DatLichKham, PhieuTiepNhan)
+           .join(LichLamViec, LichLamViec.MaLichLamViec == DatLichKham.MaLichLamViec)
+           .outerjoin(PhieuTiepNhan, PhieuTiepNhan.MaDatLich == DatLichKham.MaDatLich)
+           .filter(DatLichKham.MaDatLich == req.MaDatLich, LichLamViec.MaBacSi == doctor.MaBacSi).first())
+    if not row:
+        raise HTTPException(status_code=404, detail="Lịch khám không tồn tại hoặc không thuộc bác sĩ này")
+    booking, ptn = row
+    if ptn is None or booking.TrangThai != DA_TIEP_NHAN:
+        raise HTTPException(status_code=409, detail="Lượt khám chưa được tiếp nhận hoặc đã hoàn thành")
+    if db.query(PhieuKham.MaPhieuKham).filter(PhieuKham.MaPhieuTiepNhan == ptn.MaPhieuTiepNhan).first():
+        raise HTTPException(status_code=409, detail="Lượt khám này đã có phiếu khám")
+    pk = PhieuKham(MaPhieuKham=tao_ma("PK"), MaPhieuTiepNhan=ptn.MaPhieuTiepNhan, NgayKham=max(bay_gio_vn(), ptn.NgayTiepNhan),
+                   TrieuChung=(req.TrieuChung or "").strip() or None, ChanDoan=req.ChanDoan, KetLuan=req.KetLuan, GhiChu="Được tạo từ cổng bác sĩ")
+    db.add(pk)
     db.commit()
-    
-    return {"message": "Lưu phiếu khám thành công", "MaPhieuKham": new_pk_id}
+    return {"message": "Lưu phiếu khám thành công", "MaPhieuKham": pk.MaPhieuKham}
+
 
 class PrescriptionDetailReq(BaseModel):
     MaThuoc: str
-    SoLuong: int
-    LieuDung: str
-    SoNgayDung: int
+    SoLuong: int = Field(gt=0)
+    LieuDung: str = Field(default="", max_length=255)
+    SoNgayDung: int = Field(gt=0)
+
 
 class PrescriptionRequest(BaseModel):
     MaPhieuKham: str
-    GhiChu: Optional[str] = None
-    ChiTiet: List[PrescriptionDetailReq]
+    GhiChu: Optional[str] = Field(default=None, max_length=255)
+    ChiTiet: List[PrescriptionDetailReq] = Field(min_length=1)
+
 
 @router.post("/prescription")
 def create_prescription(req: PrescriptionRequest, doctor: BacSi = Depends(get_current_doctor), db: Session = Depends(get_db)):
-    pk = db.query(PhieuKham).filter(PhieuKham.MaPhieuKham == req.MaPhieuKham).first()
-    if not pk or pk.MaBacSi != doctor.MaBacSi:
+    """Kê đơn và lập hóa đơn 'Thuốc' (một dòng mỗi thuốc, đơn giá chụp từ giá thuốc hiện hành). Tiền khám đã có hóa đơn 'Khám' riêng từ lúc đặt lịch."""
+    row = (db.query(PhieuKham, PhieuTiepNhan.MaDatLich)
+           .join(PhieuTiepNhan, PhieuTiepNhan.MaPhieuTiepNhan == PhieuKham.MaPhieuTiepNhan)
+           .join(DatLichKham, DatLichKham.MaDatLich == PhieuTiepNhan.MaDatLich)
+           .join(LichLamViec, LichLamViec.MaLichLamViec == DatLichKham.MaLichLamViec)
+           .filter(PhieuKham.MaPhieuKham == req.MaPhieuKham, LichLamViec.MaBacSi == doctor.MaBacSi).first())
+    if not row:
         raise HTTPException(status_code=403, detail="Phiếu khám không hợp lệ hoặc không thuộc về bác sĩ này")
-        
-    import random
-    new_dt_id = f"DT{random.randint(1000,9999)}"
-    
-    new_dt = DonThuoc(
-        MaDonThuoc=new_dt_id,
-        MaPhieuKham=req.MaPhieuKham,
-        NgayKe=datetime.datetime.now(),
-        GhiChu=req.GhiChu
-    )
-    db.add(new_dt)
-    
-    
-    tong_tien_thuoc = 0
-    for idx, ct in enumerate(req.ChiTiet):
-        ctdt = ChiTietDonThuoc(
-            MaCTDT=f"{new_dt_id}_{idx}",
-            MaDonThuoc=new_dt_id,
-            MaThuoc=ct.MaThuoc,
-            SoLuong=ct.SoLuong,
-            LieuDung=ct.LieuDung,
-            SoNgayDung=ct.SoNgayDung
-        )
-        db.add(ctdt)
-        # Tính tiền thuốc
-        th = db.query(Thuoc).filter(Thuoc.MaThuoc == ct.MaThuoc).first()
-        if th and th.GiaThuoc:
-            tong_tien_thuoc += float(th.GiaThuoc) * ct.SoLuong
-            
-    # Tạo Hoá Đơn
-    from sqlalchemy import desc
-    llvs = db.query(LichLamViec).filter(LichLamViec.MaBacSi == doctor.MaBacSi).all()
-    llv_ids = [l.MaLichLamViec for l in llvs]
-    booking = db.query(DatLichKham).filter(
-        DatLichKham.MaBenhNhan == pk.MaBenhNhan,
-        DatLichKham.MaLichLamViec.in_(llv_ids)
-    ).order_by(desc(DatLichKham.NgayDat)).first()
-    
-    tien_kham = 0
-    if booking and booking.MaBangGia:
-        bg = db.query(BangGiaKham).filter(BangGiaKham.MaBangGia == booking.MaBangGia).first()
-        if bg and bg.GiaKham:
-            tien_kham = float(bg.GiaKham)
-            
-    hd_id = f"HD{random.randint(10000,99999)}"
-    new_hd = HoaDon(
-        MaHoaDon=hd_id,
-        MaBenhNhan=pk.MaBenhNhan,
-        MaDatLich=booking.MaDatLich if booking else None,
-        TongTien=tien_kham + tong_tien_thuoc,
-        NgayLap=datetime.datetime.now(),
-        TrangThai="Chưa thanh toán",
-        PhuongThucThanhToan=""
-    )
-    db.add(new_hd)
-        
+    pk, ma_dat_lich = row
+    if db.query(DonThuoc.MaDonThuoc).filter(DonThuoc.MaPhieuKham == pk.MaPhieuKham).first():
+        raise HTTPException(status_code=409, detail="Phiếu khám này đã có đơn thuốc")
+    ma_thuoc = [c.MaThuoc for c in req.ChiTiet]
+    if len(set(ma_thuoc)) != len(ma_thuoc):
+        raise HTTPException(status_code=422, detail="Mỗi thuốc chỉ xuất hiện một lần trong đơn")
+    thuoc = {t.MaThuoc: t for t in db.query(Thuoc).filter(Thuoc.MaThuoc.in_(ma_thuoc)).all()}
+    for m in ma_thuoc:
+        if m not in thuoc or not thuoc[m].TrangThai:
+            raise HTTPException(status_code=400, detail="Thuốc %s không tồn tại hoặc đã ngừng sử dụng" % m)
+
+    bay_gio = bay_gio_vn()
+    dt = DonThuoc(MaDonThuoc=tao_ma("DT"), MaPhieuKham=pk.MaPhieuKham, NgayKe=max(bay_gio, pk.NgayKham), GhiChu=req.GhiChu)
+    db.add(dt)
+    db.flush()  # thứ tự chèn tường minh: trigger CSDL kiểm tra đơn thuốc đã có trước khi lập hóa đơn thuốc
+    dong = []
+    for c in req.ChiTiet:
+        ct = ChiTietDonThuoc(MaCTDT=tao_ma("CD"), MaDonThuoc=dt.MaDonThuoc, MaThuoc=c.MaThuoc, SoLuong=c.SoLuong, LieuDung=c.LieuDung or None, SoNgayDung=c.SoNgayDung)
+        db.add(ct)
+        dong.append(ct)
+    db.flush()
+    hd = HoaDon(MaHoaDon=tao_ma("HD"), MaDatLich=ma_dat_lich, LoaiHoaDon="Thuốc", TongTien=Decimal(0), NgayLap=max(bay_gio, dt.NgayKe), TrangThai="Chưa thanh toán")
+    db.add(hd)
+    db.flush()
+    for ct in dong:
+        db.add(ChiTietHoaDon(MaCTHD=tao_ma("CT"), MaHoaDon=hd.MaHoaDon, MaCTDT=ct.MaCTDT, SoLuong=ct.SoLuong, DonGia=thuoc[ct.MaThuoc].GiaThuoc))
     db.commit()
-    return {"message": "Kê đơn thuốc thành công", "MaDonThuoc": new_dt_id}
+    db.refresh(hd)
+    return {"message": "Kê đơn thuốc thành công", "MaDonThuoc": dt.MaDonThuoc, "MaHoaDon": hd.MaHoaDon, "TongTien": float(hd.TongTien)}
+
 
 @router.get("/patient/{ma_benh_nhan}")
 def get_patient_details(ma_benh_nhan: str, doctor: BacSi = Depends(get_current_doctor), db: Session = Depends(get_db)):
     bn = db.query(BenhNhan).filter(BenhNhan.MaBenhNhan == ma_benh_nhan).first()
-    if not bn:
+    # chỉ xem bệnh nhân đã/đang đặt lịch với chính bác sĩ này (che luôn việc bệnh nhân có tồn tại hay không)
+    co_lich = bn is not None and db.query(DatLichKham.MaDatLich).join(LichLamViec, LichLamViec.MaLichLamViec == DatLichKham.MaLichLamViec) \
+        .filter(DatLichKham.MaBenhNhan == ma_benh_nhan, LichLamViec.MaBacSi == doctor.MaBacSi).first() is not None
+    if not co_lich:
         raise HTTPException(status_code=404, detail="Không tìm thấy bệnh nhân")
-        
-    from app.models.models import HoSoBenhAn
-    hsba = db.query(HoSoBenhAn).filter(HoSoBenhAn.MaBenhNhan == ma_benh_nhan).first()
-    
-    # Lấy lịch sử phiếu khám
-    phieu_khams = db.query(PhieuKham).filter(PhieuKham.MaBenhNhan == ma_benh_nhan).order_by(desc(PhieuKham.NgayKham)).all()
-    history = []
-    for pk in phieu_khams:
-        bs_kham = db.query(BacSi).filter(BacSi.MaBacSi == pk.MaBacSi).first()
-        don_thuoc = db.query(DonThuoc).filter(DonThuoc.MaPhieuKham == pk.MaPhieuKham).first()
-        thuoc_list = []
-        if don_thuoc:
-            chi_tiet = db.query(ChiTietDonThuoc).filter(ChiTietDonThuoc.MaDonThuoc == don_thuoc.MaDonThuoc).all()
-            for ct in chi_tiet:
-                t = db.query(Thuoc).filter(Thuoc.MaThuoc == ct.MaThuoc).first()
-                if t:
-                    thuoc_list.append({
-                        "TenThuoc": t.TenThuoc,
-                        "SoLuong": ct.SoLuong,
-                        "LieuDung": ct.LieuDung,
-                        "SoNgayDung": ct.SoNgayDung
-                    })
-        
-        history.append({
-            "MaPhieuKham": pk.MaPhieuKham,
-            "NgayKham": pk.NgayKham,
-            "BacSiKham": bs_kham.HoTen if bs_kham else "Không rõ",
-            "TrieuChung": pk.TrieuChung,
-            "ChanDoan": pk.ChanDoan,
-            "KetLuan": pk.KetLuan,
-            "DonThuoc": thuoc_list
-        })
-        
-    return {
-        "BenhNhan": {
-            "MaBenhNhan": bn.MaBenhNhan,
-            "HoTen": bn.HoTen,
-            "NgaySinh": bn.NgaySinh.isoformat() if bn.NgaySinh else None,
-            "GioiTinh": bn.GioiTinh,
-            "SDT": bn.SDT,
-            "DiaChi": bn.DiaChi,
-            "SoBHYT": bn.SoBHYT,
-            "TienSuDiUng": bn.TienSuDiUng,
-            "AnhDaiDien": bn.AnhDaiDien
-        },
-        "HoSoBenhAn": {
-            "TienSuBenh": hsba.TienSuBenh if hsba else "",
-            "KetQuaGanNhat": hsba.KetQuaGanNhat if hsba else "",
-            "GhiChu": hsba.GhiChu if hsba else ""
-        },
-        "LichSuKham": history
-    }
-
+    return chi_tiet_benh_nhan(db, bn)

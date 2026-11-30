@@ -1,32 +1,28 @@
+"""Cấu hình đọc từ biến môi trường (hoặc tệp .env khi chạy cục bộ). Không có giá trị bí mật nào nằm trong mã nguồn."""
+from pydantic import Field
 from pydantic_settings import BaseSettings
-import os
 from dotenv import load_dotenv
 
 load_dotenv()
 
+
 class Settings(BaseSettings):
-    PROJECT_NAME: str = "QuanLyKhamBenh"
+    PROJECT_NAME: str = "NextGen HMS"
     API_V1_STR: str = "/api/v1"
-    
-    # DB (SQL Server)
-    SQLSERVER_HOST: str = os.getenv("SQLSERVER_HOST", "localhost\\SQLEXPRESS")
-    SQLSERVER_DB: str = os.getenv("SQLSERVER_DB", "QuanLyDatLichKham")
-    SQLSERVER_USER: str = os.getenv("SQLSERVER_USER", "sa")
-    SQLSERVER_PASSWORD: str = os.getenv("SQLSERVER_PASSWORD", "YourStrongPassword")
-    
-    SECRET_KEY: str = "2b8a0d9e8c715f4e0c92d5c19e34a6e0c29f4a81bc7e1a6c4d7f8a3e9c2b1a8d"
+
+    # Chuỗi kết nối PostgreSQL (bắt buộc). Lược đồ do 01_erd_v2_schema.sql, 02_erd_v2_rules.sql, 03_bai_viet.sql tạo; backend không tự tạo bảng.
+    DATABASE_URL: str
+
+    SECRET_KEY: str = Field(min_length=32)  # bắt buộc, tối thiểu 32 ký tự
     ALGORITHM: str = "HS256"
-    ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24 * 7 # 7 days
-    
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24  # 24 giờ
+
     @property
-    def sqlserver_uri(self) -> str:
-        # Check if we have a cloud database URL (e.g. from Render/Supabase)
-        db_url_cloud = os.getenv("DATABASE_URL")
-        if db_url_cloud:
-            return db_url_cloud
-            
-        # Local fallback using pyodbc with Windows Authentication
-        import urllib.parse
-        return f"mssql+pyodbc://{self.SQLSERVER_HOST}/{self.SQLSERVER_DB}?driver=SQL+Server&Trusted_Connection=yes"
-        
+    def database_url(self) -> str:
+        url = self.DATABASE_URL.strip()
+        if url.startswith("postgres://"):  # một số nhà cung cấp trả dạng cũ
+            url = "postgresql://" + url[len("postgres://"):]
+        return url
+
+
 settings = Settings()
