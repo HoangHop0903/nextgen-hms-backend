@@ -1,0 +1,8 @@
+.git
+__pycache__/
+*.pyc
+.env
+uploads/
+.venv/
+venv/
+render.yaml
