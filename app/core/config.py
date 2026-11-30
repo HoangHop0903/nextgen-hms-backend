@@ -22,6 +22,8 @@ class Settings(BaseSettings):
         url = self.DATABASE_URL.strip()
         if url.startswith("postgres://"):  # một số nhà cung cấp trả dạng cũ
             url = "postgresql://" + url[len("postgres://"):]
+        if url.startswith("postgresql://"):  # chỉ định rõ thư viện psycopg2 (SQLAlchemy mới có thể mặc định sang psycopg đời 3)
+            url = "postgresql+psycopg2://" + url[len("postgresql://"):]
         return url
 
 

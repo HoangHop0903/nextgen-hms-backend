@@ -40,3 +40,5 @@ MANIFEST
 seed_log.txt
 scratch/
 uploads/
+.vercel
+.env*
