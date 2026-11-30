@@ -8,7 +8,7 @@ from app.models.models import (BacSi, BenhNhan, ChiTietDonThuoc, DatLichKham, Do
 
 
 def lich_su_kham(db: Session, ma_benh_nhan: str, ma_bac_si: str = None) -> list:
-    q = (db.query(PhieuKham, BacSi)
+    q = (db.query(PhieuKham, BacSi, DatLichKham.MaDatLich)
          .join(PhieuTiepNhan, PhieuTiepNhan.MaPhieuTiepNhan == PhieuKham.MaPhieuTiepNhan)
          .join(DatLichKham, DatLichKham.MaDatLich == PhieuTiepNhan.MaDatLich)
          .join(LichLamViec, LichLamViec.MaLichLamViec == DatLichKham.MaLichLamViec)
@@ -19,7 +19,7 @@ def lich_su_kham(db: Session, ma_benh_nhan: str, ma_bac_si: str = None) -> list:
     rows = q.order_by(desc(PhieuKham.NgayKham)).all()
     if not rows:
         return []
-    don = {d.MaPhieuKham: d for d in db.query(DonThuoc).filter(DonThuoc.MaPhieuKham.in_([pk.MaPhieuKham for pk, _ in rows])).all()}
+    don = {d.MaPhieuKham: d for d in db.query(DonThuoc).filter(DonThuoc.MaPhieuKham.in_([pk.MaPhieuKham for pk, _, _ in rows])).all()}
     chi_tiet = {}
     if don:
         for ct, th in (db.query(ChiTietDonThuoc, Thuoc).join(Thuoc, Thuoc.MaThuoc == ChiTietDonThuoc.MaThuoc)
@@ -27,13 +27,13 @@ def lich_su_kham(db: Session, ma_benh_nhan: str, ma_bac_si: str = None) -> list:
             chi_tiet.setdefault(ct.MaDonThuoc, []).append({"TenThuoc": th.TenThuoc, "DonViTinh": th.DonViTinh, "SoLuong": ct.SoLuong,
                                                            "LieuDung": ct.LieuDung, "SoNgayDung": ct.SoNgayDung})
     ket_qua = []
-    for pk, bs in rows:
+    for pk, bs, ma_dl in rows:
         d = don.get(pk.MaPhieuKham)
         thuoc = chi_tiet.get(d.MaDonThuoc, []) if d else []
         ket_qua.append({"MaPhieuKham": pk.MaPhieuKham, "NgayKham": pk.NgayKham, "TrieuChung": pk.TrieuChung,
                         "ChanDoan": pk.ChanDoan, "KetLuan": pk.KetLuan, "BacSiKham": bs.HoTen, "TenBacSi": bs.HoTen,
                         "DonThuoc": [{k: v for k, v in t.items() if k != "DonViTinh"} for t in thuoc],
-                        "_don": ({"MaDonThuoc": d.MaDonThuoc, "NgayKe": d.NgayKe, "GhiChu": d.GhiChu, "ChiTiet": thuoc} if d else None)})
+                        "_don": ({"MaDonThuoc": d.MaDonThuoc, "MaPhieuKham": pk.MaPhieuKham, "MaDatLich": ma_dl, "NgayKe": d.NgayKe, "GhiChu": d.GhiChu, "ChiTiet": thuoc} if d else None)})
     return ket_qua
 
 

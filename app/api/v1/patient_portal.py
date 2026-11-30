@@ -1,5 +1,6 @@
 """Cổng bệnh nhân: dịch vụ, bác sĩ, đặt lịch, hóa đơn, thanh toán VNPay, hồ sơ, người nhà, hỗ trợ."""
 import datetime
+import logging
 import os
 import secrets
 from decimal import Decimal
@@ -10,6 +11,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.security import OAuth2PasswordBearer
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import desc, func, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
@@ -19,8 +21,8 @@ from app.core.security import get_password_hash
 from app.core.tien_ich import bay_gio_vn, tao_ma
 from app.core.xac_thuc import tai_khoan_tu_token
 from app.models.models import (BacSi, BangGiaKham, BenhNhan, BenhNhanNguoiNha, CaKham, ChiTietHoaDon, ChuyenKhoa, DatLichKham,
-                               HoaDon, HoSoBenhAn, LichLamViec, LichPhongKham, LichSuDatLich, NguoiNha, PhanHoiHoTro, TaiKhoan,
-                               YeuCauHoTro)
+                               HoaDon, HoSoBenhAn, LichLamViec, LichPhongKham, LichSuDatLich, NguoiNha, PhanHoiHoTro, PhieuTiepNhan,
+                               PhongKham, TaiKhoan, Thuoc, ChiTietDonThuoc, YeuCauHoTro)
 from app.schemas.schemas import CCCD as KieuCCCD, GIOI_TINH, SDT as KieuSDT
 from app.utils.vnpay import vnpay
 
@@ -30,6 +32,7 @@ GIOI_HAN_DAT_LICH_KHACH = GioiHan(toi_da=10, cua_so_giay=15 * 60)
 
 CHO_XAC_NHAN, DA_XAC_NHAN, DA_HUY = "Chờ xác nhận", "Đã xác nhận", "Đã hủy"
 CHUA_TT, DA_TT = "Chưa thanh toán", "Đã thanh toán"
+NOI_DUNG_THU_TRUNG = "CẦN HOÀN TIỀN: VNPay thu trùng sau khi đã thu tiền mặt"  # + " (<mã hóa đơn>)"; staff_portal dùng để lọc /refunds-needed
 
 
 def get_current_patient(token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)) -> BenhNhan:
@@ -44,10 +47,94 @@ def get_current_patient(token: str = Depends(oauth2_scheme), db: Session = Depen
     return bn
 
 
+def _thong_tin_benh_nhan(bn: BenhNhan) -> dict:
+    return {"MaBenhNhan": bn.MaBenhNhan, "HoTen": bn.HoTen, "NgaySinh": bn.NgaySinh, "GioiTinh": bn.GioiTinh, "SDT": bn.SDT,
+            "AnhDaiDien": bn.AnhDaiDien, "CCCD": bn.CCCD, "SoBHYT": bn.SoBHYT, "TienSuDiUng": bn.TienSuDiUng, "DiaChi": bn.DiaChi}
+
+
 @router.get("/me")
 def get_my_info(patient: BenhNhan = Depends(get_current_patient)):
-    return {"MaBenhNhan": patient.MaBenhNhan, "HoTen": patient.HoTen, "NgaySinh": patient.NgaySinh,
-            "GioiTinh": patient.GioiTinh, "SDT": patient.SDT, "AnhDaiDien": patient.AnhDaiDien}
+    return _thong_tin_benh_nhan(patient)
+
+
+class HoSoYTeReq(BaseModel):
+    """Chỉ các trường gửi lên mới được đổi. Chuỗi rỗng ở CCCD/SoBHYT/TienSuDiUng/DiaChi nghĩa là xóa giá trị."""
+    CCCD: Optional[str] = None
+    SoBHYT: Optional[str] = Field(default=None, max_length=15)
+    TienSuDiUng: Optional[str] = Field(default=None, max_length=255)
+    DiaChi: Optional[str] = Field(default=None, max_length=255)
+    NgaySinh: Optional[datetime.date] = None
+    GioiTinh: Optional[str] = None
+
+    @field_validator("CCCD")
+    @classmethod
+    def cccd_hop_le(cls, v):
+        v = (v or "").strip()
+        if v and not (len(v) == 12 and v.isascii() and v.isdigit()):
+            raise ValueError("CCCD phải gồm đúng 12 chữ số")
+        return v
+
+    @field_validator("SoBHYT")
+    @classmethod
+    def bhyt_hop_le(cls, v):
+        v = (v or "").strip()
+        if len(v) > 15 or (v and not (v.isascii() and v.isalnum())):
+            raise ValueError("Số BHYT chỉ gồm chữ và số, tối đa 15 ký tự")
+        return v
+
+    @field_validator("GioiTinh")
+    @classmethod
+    def gioi_tinh(cls, v):
+        if v is not None and v not in GIOI_TINH:
+            raise ValueError("Giới tính phải là Nam, Nữ hoặc Khác")
+        return v
+
+    @field_validator("NgaySinh")
+    @classmethod
+    def ngay_sinh(cls, v):
+        if v is not None and (v > bay_gio_vn().date() or v < datetime.date(1900, 1, 1)):
+            raise ValueError("Ngày sinh không được ở tương lai hoặc trước năm 1900")
+        return v
+
+
+def cap_nhat_ho_so(db: Session, bn: BenhNhan, req) -> None:
+    """Áp các trường đã gửi lên hồ sơ bệnh nhân, kiểm trùng CCCD/BHYT (409) rồi commit. Dùng chung cho bệnh nhân tự sửa và nhân viên sửa
+    (nhân viên có thêm trường SDT ở lớp con của HoSoYTeReq)."""
+    co = req.model_fields_set
+    if "NgaySinh" in co and req.NgaySinh is None or "GioiTinh" in co and req.GioiTinh is None:
+        raise HTTPException(status_code=422, detail="Ngày sinh và giới tính không được để trống")
+    if "CCCD" in co and req.CCCD:
+        if db.query(BenhNhan.MaBenhNhan).filter(BenhNhan.CCCD == req.CCCD, BenhNhan.MaBenhNhan != bn.MaBenhNhan).first():
+            raise HTTPException(status_code=409, detail="Số CCCD này đã được đăng ký cho một hồ sơ khác")
+    if "SoBHYT" in co and req.SoBHYT:
+        if db.query(BenhNhan.MaBenhNhan).filter(BenhNhan.SoBHYT == req.SoBHYT, BenhNhan.MaBenhNhan != bn.MaBenhNhan).first():
+            raise HTTPException(status_code=409, detail="Số BHYT này đã được đăng ký cho một hồ sơ khác")
+    if "CCCD" in co:
+        bn.CCCD = req.CCCD or None
+    if "SoBHYT" in co:
+        bn.SoBHYT = req.SoBHYT or None
+    if "TienSuDiUng" in co:
+        bn.TienSuDiUng = (req.TienSuDiUng or "").strip() or None
+    if "DiaChi" in co:
+        bn.DiaChi = (req.DiaChi or "").strip() or None
+    if "NgaySinh" in co:
+        bn.NgaySinh = req.NgaySinh
+    if "GioiTinh" in co:
+        bn.GioiTinh = req.GioiTinh
+    if "SDT" in co and getattr(req, "SDT", None):
+        bn.SDT = req.SDT
+    try:
+        db.commit()  # hai yêu cầu đồng thời cùng số CCCD/BHYT: ràng buộc UNIQUE của CSDL là chốt cuối
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="CCCD hoặc số BHYT này vừa được đăng ký cho một hồ sơ khác")
+    db.refresh(bn)
+
+
+@router.put("/profile")
+def update_medical_profile(req: HoSoYTeReq, patient: BenhNhan = Depends(get_current_patient), db: Session = Depends(get_db)):
+    cap_nhat_ho_so(db, patient, req)
+    return {"message": "Cập nhật hồ sơ y tế thành công", **_thong_tin_benh_nhan(patient)}
 
 
 # ------------------------------------------------------------------ Danh mục công khai
@@ -124,8 +211,9 @@ def _khoa_lich_phong(db: Session, ma_lich_phong: str):
 
 
 def _tao_lich_va_hoa_don(db: Session, ma_benh_nhan: str, ma_lich_lam_viec: str, khung_gio: str, ly_do: str,
-                         ma_bang_gia: Optional[str] = None) -> tuple:
-    """Tạo DatLichKham (Online, Chờ xác nhận) + HoaDon 'Khám' + ChiTietHoaDon cùng một giao dịch. Số tiền lấy từ BangGiaKham
+                         ma_bang_gia: Optional[str] = None, loai_dat: str = "Online", trang_thai: str = CHO_XAC_NHAN,
+                         noi_dung_ls: str = "Bệnh nhân đặt lịch trực tuyến") -> tuple:
+    """Tạo DatLichKham (mặc định Online, Chờ xác nhận; nhân viên đặt tại quầy truyền TaiQuay, Đã xác nhận) + HoaDon 'Khám' + ChiTietHoaDon cùng một giao dịch. Số tiền lấy từ BangGiaKham
     trong CSDL, tuyệt đối không nhận từ client. Chưa commit; trả (đặt lịch, hóa đơn)."""
     try:
         gio = datetime.datetime.strptime(khung_gio.strip(), "%H:%M").time()
@@ -161,10 +249,10 @@ def _tao_lich_va_hoa_don(db: Session, ma_benh_nhan: str, ma_lich_lam_viec: str, 
         raise HTTPException(status_code=400, detail="Chuyên khoa của bác sĩ này chưa có bảng giá khám" if not ma_bang_gia else "Dịch vụ khám không hợp lệ cho chuyên khoa này")
 
     dat_lich = DatLichKham(MaDatLich=tao_ma("DL"), MaBenhNhan=ma_benh_nhan, MaLichLamViec=llv.MaLichLamViec, MaBangGia=bang_gia.MaBangGia,
-                           NgayDat=bay_gio, KhungGio=gio, LyDoKham=(ly_do or "").strip()[:255] or None, TrangThai=CHO_XAC_NHAN, LoaiDat="Online")
+                           NgayDat=bay_gio, KhungGio=gio, LyDoKham=(ly_do or "").strip()[:255] or None, TrangThai=trang_thai, LoaiDat=loai_dat)
     db.add(dat_lich)
     db.flush()
-    _ghi_lich_su(db, dat_lich.MaDatLich, "Bệnh nhân đặt lịch trực tuyến", CHO_XAC_NHAN)
+    _ghi_lich_su(db, dat_lich.MaDatLich, noi_dung_ls, trang_thai)
     hd = HoaDon(MaHoaDon=tao_ma("HD"), MaDatLich=dat_lich.MaDatLich, LoaiHoaDon="Khám", TongTien=Decimal(0), NgayLap=bay_gio, TrangThai=CHUA_TT)
     db.add(hd)
     db.flush()
@@ -259,24 +347,44 @@ def _hoa_don_cua_benh_nhan(db: Session, ma_hoa_don: str, ma_benh_nhan: str) -> H
             .filter(HoaDon.MaHoaDon == ma_hoa_don, DatLichKham.MaBenhNhan == ma_benh_nhan).first())
 
 
+def _noi_dung_cong_khai(nd: Optional[str]) -> str:
+    """Nội dung lịch sử do chính bệnh nhân tạo thì giữ; nội dung nội bộ (nhân viên, hoàn tiền...) đổi thành nhãn chung."""
+    return nd if nd and nd.startswith("Bệnh nhân") else "Trạng thái lịch được cập nhật"
+
+
 @router.get("/bookings")
 def get_my_bookings(patient: BenhNhan = Depends(get_current_patient), db: Session = Depends(get_db)):
-    rows = (db.query(DatLichKham, BacSi.HoTen, LichPhongKham.NgayKham, CaKham.TenCa)
+    rows = (db.query(DatLichKham, BacSi.HoTen, LichPhongKham.NgayKham, CaKham, PhongKham, ChuyenKhoa.TenChuyenKhoa, BangGiaKham)
             .join(LichLamViec, LichLamViec.MaLichLamViec == DatLichKham.MaLichLamViec)
             .join(BacSi, BacSi.MaBacSi == LichLamViec.MaBacSi)
             .join(LichPhongKham, LichPhongKham.MaLichPhong == LichLamViec.MaLichPhong)
             .join(CaKham, CaKham.MaCaKham == LichPhongKham.MaCaKham)
+            .join(PhongKham, PhongKham.MaPhong == LichPhongKham.MaPhong)
+            .join(ChuyenKhoa, ChuyenKhoa.MaChuyenKhoa == BacSi.MaChuyenKhoa)
+            .join(BangGiaKham, BangGiaKham.MaBangGia == DatLichKham.MaBangGia)
             .filter(DatLichKham.MaBenhNhan == patient.MaBenhNhan).order_by(desc(DatLichKham.NgayDat)).all())
-    hd = {}
-    ma_dl = [b.MaDatLich for b, *_ in rows]
+    hd, tiep_nhan, lich_su = {}, {}, {}
+    da_huy = {r[0].MaDatLich for r in rows if r[0].TrangThai == DA_HUY}
+    ma_dl = [r[0].MaDatLich for r in rows]
     if ma_dl:
         for h in db.query(HoaDon).filter(HoaDon.MaDatLich.in_(ma_dl), HoaDon.LoaiHoaDon == "Khám"):
-            hd[h.MaDatLich] = h
+            if not (h.MaDatLich in da_huy and h.TrangThai != DA_TT):  # lịch đã hủy mà hóa đơn chưa trả: ẩn với bệnh nhân
+                hd[h.MaDatLich] = h
+        for t in db.query(PhieuTiepNhan).filter(PhieuTiepNhan.MaDatLich.in_(ma_dl)):
+            tiep_nhan[t.MaDatLich] = t
+        for ls in db.query(LichSuDatLich).filter(LichSuDatLich.MaDatLich.in_(ma_dl)).order_by(LichSuDatLich.ThoiGianThayDoi, LichSuDatLich.MaLichSu):
+            lich_su.setdefault(ls.MaDatLich, []).append({"ThoiGianThayDoi": ls.ThoiGianThayDoi, "NoiDung": _noi_dung_cong_khai(ls.NoiDung), "TrangThai": ls.TrangThai})
     return [{"MaDatLich": b.MaDatLich, "NgayDat": b.NgayDat.isoformat() if b.NgayDat else None, "LyDoKham": b.LyDoKham,
-             "TrangThai": b.TrangThai, "TenBacSi": ten_bs, "NgayKham": ngay, "CaKham": ca, "KhungGio": _hhmm(b.KhungGio),
+             "TrangThai": b.TrangThai, "TenBacSi": ten_bs, "NgayKham": ngay, "CaKham": ca.TenCa, "KhungGio": _hhmm(b.KhungGio),
              "MaHoaDonKham": hd[b.MaDatLich].MaHoaDon if b.MaDatLich in hd else None,
-             "TrangThaiThanhToan": hd[b.MaDatLich].TrangThai if b.MaDatLich in hd else None}
-            for b, ten_bs, ngay, ca in rows]
+             "TrangThaiThanhToan": hd[b.MaDatLich].TrangThai if b.MaDatLich in hd else None,
+             "TenChuyenKhoa": ten_ck, "TenPhong": ph.TenPhong, "Tang": ph.Tang, "Khu": ph.Khu,
+             "TenCa": ca.TenCa, "GioBatDauCa": _hhmm(ca.GioBatDau), "GioKetThucCa": _hhmm(ca.GioKetThuc),
+             "GiaKham": float(bg.GiaKham or 0), "TenDichVu": bg.TenDichVu,
+             "SoThuTu": tiep_nhan[b.MaDatLich].SoThuTu if b.MaDatLich in tiep_nhan else None,
+             "TrangThaiTiepNhan": tiep_nhan[b.MaDatLich].TrangThai if b.MaDatLich in tiep_nhan else None,
+             "LichSu": lich_su.get(b.MaDatLich, [])}
+            for b, ten_bs, ngay, ca, ph, ten_ck, bg in rows]
 
 
 @router.put("/bookings/{ma_dat_lich}/cancel")
@@ -294,6 +402,7 @@ def cancel_booking(ma_dat_lich: str, patient: BenhNhan = Depends(get_current_pat
         raise HTTPException(status_code=409, detail="Lịch hẹn đã được tiếp nhận hoặc hoàn thành, không thể hủy")
     if db.query(HoaDon.MaHoaDon).filter(HoaDon.MaDatLich == b.MaDatLich, HoaDon.TrangThai == DA_TT).first():
         raise HTTPException(status_code=409, detail="Lịch hẹn đã thanh toán, vui lòng liên hệ bệnh viện để được hỗ trợ hoàn tiền")
+    # Hóa đơn được GIỮ nguyên (kể cả chưa trả): tiền VNPay về muộn vẫn ghi nhận và có dòng 'CẦN HOÀN TIỀN'. Chỉ ẩn ở phía bệnh nhân.
     b.TrangThai = DA_HUY
     _ghi_lich_su(db, b.MaDatLich, "Bệnh nhân hủy lịch", DA_HUY)
     db.commit()
@@ -304,7 +413,8 @@ def cancel_booking(ma_dat_lich: str, patient: BenhNhan = Depends(get_current_pat
 @router.get("/medical-records")
 def get_medical_records(patient: BenhNhan = Depends(get_current_patient), db: Session = Depends(get_db)):
     ct = chi_tiet_benh_nhan(db, patient)
-    return {"HoSo": ct["HoSoBenhAn"],
+    hs = ct["HoSoBenhAn"]
+    return {"HoSo": hs, "TienSuBenh": hs["TienSuBenh"], "TienSuDiUng": patient.TienSuDiUng or "", "GhiChu": hs["GhiChu"],
             "PhieuKham": [{k: p[k] for k in ("MaPhieuKham", "NgayKham", "TrieuChung", "ChanDoan", "KetLuan")} | {"TenBacSi": p["BacSiKham"]} for p in ct["LichSuKham"]]}
 
 
@@ -329,46 +439,120 @@ class NguoiNhaReq(BaseModel):
         return None if v is not None and str(v).strip() == "" else v
 
 
-def _nguoi_nha_dau_tien(db: Session, ma_bn: str):
+def _dong_nguoi_nha(nn: NguoiNha, quan_he: str) -> dict:
+    return {"MaNguoiNha": nn.MaNguoiNha, "HoTen": nn.HoTen, "SDT": nn.SDT, "CCCD": nn.CCCD, "QuanHe": quan_he, "DiaChi": nn.DiaChi}
+
+
+def _lien_ket_cua(db: Session, ma_bn: str, ma_nn: str):
+    """(người nhà, liên kết) nếu người nhà này thuộc bệnh nhân đang đăng nhập; không thì None (người khác không sờ được)."""
     return (db.query(NguoiNha, BenhNhanNguoiNha).join(BenhNhanNguoiNha, BenhNhanNguoiNha.MaNguoiNha == NguoiNha.MaNguoiNha)
-            .filter(BenhNhanNguoiNha.MaBenhNhan == ma_bn).order_by(NguoiNha.MaNguoiNha).first())
+            .filter(BenhNhanNguoiNha.MaBenhNhan == ma_bn, NguoiNha.MaNguoiNha == ma_nn).first())
 
 
-@router.post("/family")
-def update_family(req: NguoiNhaReq, patient: BenhNhan = Depends(get_current_patient), db: Session = Depends(get_db)):
-    cu = _nguoi_nha_dau_tien(db, patient.MaBenhNhan)
-    if cu:
-        nn, lien_ket = cu
-        trung = req.CCCD and db.query(NguoiNha.MaNguoiNha).filter(NguoiNha.CCCD == req.CCCD, NguoiNha.MaNguoiNha != nn.MaNguoiNha).first()
-        if trung:
-            raise HTTPException(status_code=409, detail="CCCD này đã thuộc một người nhà khác")
-        # người nhà có thể đang liên quan nhiều bệnh nhân: chỉ sửa khi chỉ liên kết với bệnh nhân này
-        con_lai = db.query(BenhNhanNguoiNha).filter(BenhNhanNguoiNha.MaNguoiNha == nn.MaNguoiNha, BenhNhanNguoiNha.MaBenhNhan != patient.MaBenhNhan).count()
-        if con_lai:
-            db.delete(lien_ket)
-            db.flush()
-            cu = None
-        else:
-            nn.HoTen, nn.SDT, nn.CCCD, nn.DiaChi = req.HoTen.strip(), req.SDT, req.CCCD, req.DiaChi
-            lien_ket.QuanHe = req.QuanHe.strip()
-    if not cu:
-        nn = db.query(NguoiNha).filter(NguoiNha.CCCD == req.CCCD).first() if req.CCCD else None
-        if nn is None:
-            nn = NguoiNha(MaNguoiNha=tao_ma("NN"), HoTen=req.HoTen.strip(), SDT=req.SDT, CCCD=req.CCCD, DiaChi=req.DiaChi)
-            db.add(nn)
-            db.flush()
-        db.add(BenhNhanNguoiNha(MaBenhNhan=patient.MaBenhNhan, MaNguoiNha=nn.MaNguoiNha, QuanHe=req.QuanHe.strip()))
-    db.commit()
-    return {"message": "Cập nhật thông tin người nhà thành công"}
+def _chuan_hoa_ten(t: str) -> str:
+    return " ".join((t or "").split()).casefold()
+
+
+def _kiem_tra_dung_lai(nn: NguoiNha, req: NguoiNhaReq):
+    """Chỉ dùng lại bản ghi người nhà theo CCCD khi họ tên và SĐT khớp; không thì không để lộ thông tin do người khác nhập."""
+    if _chuan_hoa_ten(nn.HoTen) != _chuan_hoa_ten(req.HoTen) or nn.SDT != req.SDT:
+        raise HTTPException(status_code=409, detail="CCCD này đã được đăng ký với thông tin khác, vui lòng liên hệ bệnh viện")
+
+
+def _chan_trung_chinh_benh_nhan(patient: BenhNhan, req: NguoiNhaReq):
+    if req.CCCD and patient.CCCD and req.CCCD == patient.CCCD:
+        raise HTTPException(status_code=409, detail="CCCD của người nhà trùng với CCCD của chính bệnh nhân")
+    if req.SDT == patient.SDT:
+        raise HTTPException(status_code=409, detail="Số điện thoại của người nhà trùng với số điện thoại của chính bệnh nhân")
 
 
 @router.get("/family")
 def get_family(patient: BenhNhan = Depends(get_current_patient), db: Session = Depends(get_db)):
-    cu = _nguoi_nha_dau_tien(db, patient.MaBenhNhan)
+    """Danh sách người nhà (mảng, có thể rỗng). Đổi so với bản cũ: trước đây trả một đối tượng hoặc null."""
+    rows = (db.query(NguoiNha, BenhNhanNguoiNha.QuanHe).join(BenhNhanNguoiNha, BenhNhanNguoiNha.MaNguoiNha == NguoiNha.MaNguoiNha)
+            .filter(BenhNhanNguoiNha.MaBenhNhan == patient.MaBenhNhan).order_by(NguoiNha.MaNguoiNha).all())
+    return [_dong_nguoi_nha(nn, qh) for nn, qh in rows]
+
+
+@router.post("/family")
+def add_family(req: NguoiNhaReq, patient: BenhNhan = Depends(get_current_patient), db: Session = Depends(get_db)):
+    """THÊM một người nhà (không thay người cũ). Cùng CCCD với người nhà đã có trong hệ thống thì dùng lại bản ghi đó."""
+    _chan_trung_chinh_benh_nhan(patient, req)
+    nn = db.query(NguoiNha).filter(NguoiNha.CCCD == req.CCCD).first() if req.CCCD else None
+    if nn is not None and db.query(BenhNhanNguoiNha).filter(BenhNhanNguoiNha.MaBenhNhan == patient.MaBenhNhan, BenhNhanNguoiNha.MaNguoiNha == nn.MaNguoiNha).first():
+        raise HTTPException(status_code=409, detail="Người nhà có CCCD này đã có trong danh sách của bạn")
+    if nn is not None:
+        _kiem_tra_dung_lai(nn, req)
+    else:
+        nn = NguoiNha(MaNguoiNha=tao_ma("NN"), HoTen=req.HoTen.strip(), SDT=req.SDT, CCCD=req.CCCD, DiaChi=req.DiaChi)
+        db.add(nn)
+        db.flush()
+    db.add(BenhNhanNguoiNha(MaBenhNhan=patient.MaBenhNhan, MaNguoiNha=nn.MaNguoiNha, QuanHe=req.QuanHe.strip()))
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="CCCD của người nhà đã tồn tại hoặc đã có trong danh sách của bạn")
+    return {"message": "Đã thêm người nhà", **_dong_nguoi_nha(nn, req.QuanHe.strip()), "DiaChi": req.DiaChi}
+
+
+@router.put("/family/{ma_nguoi_nha}")
+def edit_family(ma_nguoi_nha: str, req: NguoiNhaReq, patient: BenhNhan = Depends(get_current_patient), db: Session = Depends(get_db)):
+    cu = _lien_ket_cua(db, patient.MaBenhNhan, ma_nguoi_nha.strip())
     if not cu:
-        return None
-    nn, lk = cu
-    return {"HoTen": nn.HoTen, "SDT": nn.SDT, "CCCD": nn.CCCD, "QuanHe": lk.QuanHe, "DiaChi": nn.DiaChi}
+        raise HTTPException(status_code=404, detail="Không tìm thấy người nhà")
+    nn, lien_ket = cu
+    _chan_trung_chinh_benh_nhan(patient, req)
+    ho_ten = req.HoTen.strip()
+    doi_thong_tin = (nn.HoTen, nn.SDT, nn.CCCD, nn.DiaChi) != (ho_ten, req.SDT, req.CCCD, req.DiaChi)
+    dung_chung = db.query(BenhNhanNguoiNha).filter(BenhNhanNguoiNha.MaNguoiNha == nn.MaNguoiNha, BenhNhanNguoiNha.MaBenhNhan != patient.MaBenhNhan).count() > 0
+    if req.CCCD and db.query(NguoiNha.MaNguoiNha).filter(NguoiNha.CCCD == req.CCCD, NguoiNha.MaNguoiNha != nn.MaNguoiNha).first() and not dung_chung:
+        raise HTTPException(status_code=409, detail="CCCD này đã thuộc một người nhà khác")
+    if not doi_thong_tin:
+        lien_ket.QuanHe = req.QuanHe.strip()
+    elif not dung_chung:
+        nn.HoTen, nn.SDT, nn.CCCD, nn.DiaChi = ho_ten, req.SDT, req.CCCD, req.DiaChi
+        lien_ket.QuanHe = req.QuanHe.strip()
+    else:
+        # Bản ghi đang dùng chung với bệnh nhân khác: không sửa lên đầu người khác; tách ra bản ghi riêng cho bệnh nhân này.
+        moi = db.query(NguoiNha).filter(NguoiNha.CCCD == req.CCCD).first() if req.CCCD else None
+        if moi is not None:
+            _kiem_tra_dung_lai(moi, req)
+        if moi is None:
+            moi = NguoiNha(MaNguoiNha=tao_ma("NN"), HoTen=ho_ten, SDT=req.SDT, CCCD=req.CCCD, DiaChi=req.DiaChi)
+            db.add(moi)
+            db.flush()
+        elif db.query(BenhNhanNguoiNha).filter(BenhNhanNguoiNha.MaBenhNhan == patient.MaBenhNhan, BenhNhanNguoiNha.MaNguoiNha == moi.MaNguoiNha).first():
+            raise HTTPException(status_code=409, detail="Người nhà có CCCD này đã có trong danh sách của bạn")
+        db.delete(lien_ket)
+        db.flush()
+        db.add(BenhNhanNguoiNha(MaBenhNhan=patient.MaBenhNhan, MaNguoiNha=moi.MaNguoiNha, QuanHe=req.QuanHe.strip()))
+        nn = moi
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="CCCD của người nhà đã tồn tại trong hệ thống")
+    return {"message": "Đã cập nhật người nhà", **_dong_nguoi_nha(nn, req.QuanHe.strip()), "DiaChi": req.DiaChi}
+
+
+@router.delete("/family/{ma_nguoi_nha}")
+def delete_family(ma_nguoi_nha: str, patient: BenhNhan = Depends(get_current_patient), db: Session = Depends(get_db)):
+    """Chỉ gỡ liên kết của bệnh nhân này; bản ghi NguoiNha chỉ bị xóa khi không còn liên kết với ai."""
+    cu = _lien_ket_cua(db, patient.MaBenhNhan, ma_nguoi_nha.strip())
+    if not cu:
+        raise HTTPException(status_code=404, detail="Không tìm thấy người nhà")
+    nn, lien_ket = cu
+    db.delete(lien_ket)
+    db.flush()
+    if not db.query(BenhNhanNguoiNha).filter(BenhNhanNguoiNha.MaNguoiNha == nn.MaNguoiNha).count():
+        db.delete(nn)
+    try:
+        db.commit()
+    except IntegrityError:  # vd. người khác vừa liên kết cùng người nhà này
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Người nhà này vừa được cập nhật ở nơi khác, vui lòng tải lại danh sách rồi thử lại")
+    return {"message": "Đã gỡ người nhà"}
 
 
 # ------------------------------------------------------------------ Hỗ trợ
@@ -426,14 +610,47 @@ def _url_thanh_toan(request: Request, hd: HoaDon, guest: bool = False) -> str:
     return v.get_payment_url(url_cong, khoa)
 
 
+def _dong_hoa_don(hd: HoaDon, ten_bs: str, so_dong: int) -> dict:
+    return {"MaHoaDon": hd.MaHoaDon, "MaDatLich": hd.MaDatLich, "LoaiHoaDon": hd.LoaiHoaDon, "NgayLap": hd.NgayLap,
+            "NgayThanhToan": hd.NgayThanhToan, "TongTien": float(hd.TongTien or 0), "TrangThai": hd.TrangThai,
+            "PhuongThucThanhToan": hd.PhuongThucThanhToan, "TenBacSi": ten_bs, "SoDong": so_dong}
+
+
 @router.get("/invoices")
 def get_invoices(patient: BenhNhan = Depends(get_current_patient), db: Session = Depends(get_db)):
     rows = (db.query(HoaDon, BacSi.HoTen).join(DatLichKham, DatLichKham.MaDatLich == HoaDon.MaDatLich)
             .join(LichLamViec, LichLamViec.MaLichLamViec == DatLichKham.MaLichLamViec).join(BacSi, BacSi.MaBacSi == LichLamViec.MaBacSi)
-            .filter(DatLichKham.MaBenhNhan == patient.MaBenhNhan).order_by(desc(HoaDon.NgayLap)).all())
-    return [{"MaHoaDon": hd.MaHoaDon, "MaDatLich": hd.MaDatLich, "LoaiHoaDon": hd.LoaiHoaDon, "NgayLap": hd.NgayLap,
-             "NgayThanhToan": hd.NgayThanhToan, "TongTien": float(hd.TongTien or 0), "TrangThai": hd.TrangThai,
-             "PhuongThucThanhToan": hd.PhuongThucThanhToan, "TenBacSi": ten} for hd, ten in rows]
+            .filter(DatLichKham.MaBenhNhan == patient.MaBenhNhan, ~((DatLichKham.TrangThai == DA_HUY) & (HoaDon.TrangThai != DA_TT)))
+            .order_by(desc(HoaDon.NgayLap)).all())
+    dem = {}
+    if rows:
+        dem = dict(db.query(ChiTietHoaDon.MaHoaDon, func.count(ChiTietHoaDon.MaCTHD))
+                   .filter(ChiTietHoaDon.MaHoaDon.in_([h.MaHoaDon for h, _ in rows])).group_by(ChiTietHoaDon.MaHoaDon).all())
+    return [_dong_hoa_don(hd, ten, dem.get(hd.MaHoaDon, 0)) for hd, ten in rows]
+
+
+def chi_tiet_hoa_don(db: Session, hd: HoaDon) -> dict:
+    """Hóa đơn kèm các dòng chi tiết (dùng chung cho bệnh nhân và nhân viên)."""
+    ten_bs = (db.query(BacSi.HoTen).join(LichLamViec, LichLamViec.MaBacSi == BacSi.MaBacSi)
+              .join(DatLichKham, DatLichKham.MaLichLamViec == LichLamViec.MaLichLamViec).filter(DatLichKham.MaDatLich == hd.MaDatLich).scalar())
+    ct = (db.query(ChiTietHoaDon, BangGiaKham.TenDichVu, Thuoc.TenThuoc)
+          .outerjoin(BangGiaKham, BangGiaKham.MaBangGia == ChiTietHoaDon.MaBangGia)
+          .outerjoin(ChiTietDonThuoc, ChiTietDonThuoc.MaCTDT == ChiTietHoaDon.MaCTDT)
+          .outerjoin(Thuoc, Thuoc.MaThuoc == ChiTietDonThuoc.MaThuoc)
+          .filter(ChiTietHoaDon.MaHoaDon == hd.MaHoaDon).order_by(ChiTietHoaDon.MaCTHD).all())
+    dong = [{"Ten": ten_dv or ten_thuoc, "Loai": "Khám" if c.MaBangGia else "Thuốc", "SoLuong": c.SoLuong,
+             "DonGia": float(c.DonGia), "ThanhTien": float(c.DonGia * c.SoLuong)} for c, ten_dv, ten_thuoc in ct]
+    return {**_dong_hoa_don(hd, ten_bs, len(dong)), "ChiTiet": dong}
+
+
+@router.get("/invoices/{ma_hoa_don}")
+def get_invoice_detail(ma_hoa_don: str, patient: BenhNhan = Depends(get_current_patient), db: Session = Depends(get_db)):
+    hd = _hoa_don_cua_benh_nhan(db, ma_hoa_don.strip(), patient.MaBenhNhan)
+    if hd and hd.TrangThai != DA_TT and db.query(DatLichKham.TrangThai).filter(DatLichKham.MaDatLich == hd.MaDatLich).scalar() == DA_HUY:
+        hd = None  # hóa đơn chưa trả của lịch đã hủy: ẩn với bệnh nhân
+    if not hd:
+        raise HTTPException(status_code=404, detail="Không tìm thấy hoá đơn")
+    return chi_tiet_hoa_don(db, hd)
 
 
 class PaymentReq(BaseModel):
@@ -473,6 +690,9 @@ def xu_ly_ket_qua_vnpay(db: Session, params: dict) -> dict:
     hd = db.query(HoaDon).filter(HoaDon.MaHoaDon == ma_hd).with_for_update().first()
     if not hd or dl is None:
         db.rollback()
+        if params.get("vnp_ResponseCode") == "00":  # chữ ký đúng + VNPay báo thu tiền nhưng không còn hóa đơn (vd. đã xóa khi hủy lịch)
+            logging.getLogger(__name__).warning("CẦN ĐỐI SOÁT: VNPay báo đã thu tiền cho đơn không còn tồn tại, mã đơn %s, số tiền %s",
+                                                ma_hd[:20], str(params.get("vnp_Amount", ""))[:15])
         return {"rsp": "01", "msg": "Order not found", "paid": False, "ma_hd": None}
     try:
         so_tien = int(str(params.get("vnp_Amount", "")))
@@ -482,6 +702,15 @@ def xu_ly_ket_qua_vnpay(db: Session, params: dict) -> dict:
         db.rollback()
         return {"rsp": "04", "msg": "Invalid amount", "paid": False, "ma_hd": ma_hd}
     if hd.TrangThai == DA_TT:
+        if params.get("vnp_ResponseCode") == "00" and params.get("vnp_TransactionStatus", "00") == "00" and hd.PhuongThucThanhToan != "VNPay":
+            # VNPay đã thu tiền cho hóa đơn mà quầy đã thu bằng phương thức khác: khách bị thu hai lần, cần hoàn. (VNPay trùng VNPay: bỏ qua,
+            # vì không phân biệt được lần gọi lặp của cùng một giao dịch với một giao dịch thứ hai.) Mỗi hóa đơn chỉ ghi một dòng.
+            nd = "%s (%s)" % (NOI_DUNG_THU_TRUNG, hd.MaHoaDon)
+            if not db.query(LichSuDatLich.MaLichSu).filter(LichSuDatLich.MaDatLich == dl.MaDatLich, LichSuDatLich.NoiDung == nd).first():
+                _ghi_lich_su(db, dl.MaDatLich, nd, dl.TrangThai)
+                db.commit()
+                logging.getLogger(__name__).warning("CẦN HOÀN TIỀN: VNPay thu trùng cho hóa đơn %s đã thanh toán bằng %s", hd.MaHoaDon, hd.PhuongThucThanhToan)
+                return {"rsp": "02", "msg": "Order already confirmed", "paid": True, "ma_hd": ma_hd}
         db.rollback()
         return {"rsp": "02", "msg": "Order already confirmed", "paid": True, "ma_hd": ma_hd}
     thanh_cong = params.get("vnp_ResponseCode") == "00" and params.get("vnp_TransactionStatus", "00") == "00"
@@ -503,13 +732,14 @@ def xu_ly_ket_qua_vnpay(db: Session, params: dict) -> dict:
 def vnpay_return(request: Request, db: Session = Depends(get_db)):
     ket_qua = xu_ly_ket_qua_vnpay(db, dict(request.query_params))
     frontend = os.environ.get("FRONTEND_URL", "http://localhost:3000").rstrip("/")
-    if ket_qua["rsp"] == "97":
-        trang_thai = "invalid_signature"
-    else:
-        trang_thai = "success" if ket_qua["paid"] else "failed"
     if request.query_params.get("guest") == "1":
+        if ket_qua["rsp"] == "97":
+            trang_thai = "invalid_signature"
+        else:
+            trang_thai = "success" if ket_qua["paid"] else "failed"
         return RedirectResponse(url="%s/home?guest_vnpay_return=true&status=%s" % (frontend, trang_thai))
-    return RedirectResponse(url="%s/patient?tab=billing&status=%s" % (frontend, trang_thai))
+    # chữ ký sai cũng tính là thất bại: không bao giờ báo thành công khi chưa xác thực
+    return RedirectResponse(url="%s/benh-nhan/hoa-don.html?thanh-toan=%s" % (frontend, "thanh-cong" if ket_qua["paid"] and ket_qua["rsp"] != "97" else "that-bai"))
 
 
 @router.get("/payment/vnpay_ipn")
