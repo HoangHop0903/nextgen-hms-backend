@@ -70,7 +70,7 @@ def _email_da_dung(db: Session, email: str, tru_ma_tk: Optional[str] = None) -> 
 
 # ------------------------------------------------------------------ Ảnh đại diện
 GIOI_HAN_ANH = 2 * 1024 * 1024  # 2MB
-THU_MUC_ANH = os.environ.get("UPLOAD_DIR", "uploads")
+THU_MUC_ANH = os.environ.get("UPLOAD_DIR") or ("/tmp/uploads" if os.environ.get("VERCEL") else "uploads")  # Vercel chỉ cho ghi vào /tmp (mất khi hàm khởi động lại)
 
 
 def _loai_anh(du_lieu: bytes) -> Optional[str]:
