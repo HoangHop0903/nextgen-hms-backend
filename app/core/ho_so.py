@@ -30,16 +30,18 @@ def lich_su_kham(db: Session, ma_benh_nhan: str, ma_bac_si: str = None) -> list:
     for pk, bs, ma_dl in rows:
         d = don.get(pk.MaPhieuKham)
         thuoc = chi_tiet.get(d.MaDonThuoc, []) if d else []
-        ket_qua.append({"MaPhieuKham": pk.MaPhieuKham, "NgayKham": pk.NgayKham, "TrieuChung": pk.TrieuChung,
+        ket_qua.append({"_ma_bac_si": bs.MaBacSi, "MaPhieuKham": pk.MaPhieuKham, "NgayKham": pk.NgayKham, "TrieuChung": pk.TrieuChung,
                         "ChanDoan": pk.ChanDoan, "KetLuan": pk.KetLuan, "BacSiKham": bs.HoTen, "TenBacSi": bs.HoTen,
                         "DonThuoc": [{k: v for k, v in t.items() if k != "DonViTinh"} for t in thuoc],
                         "_don": ({"MaDonThuoc": d.MaDonThuoc, "MaPhieuKham": pk.MaPhieuKham, "MaDatLich": ma_dl, "NgayKe": d.NgayKe, "GhiChu": d.GhiChu, "ChiTiet": thuoc} if d else None)})
     return ket_qua
 
 
-def chi_tiet_benh_nhan(db: Session, bn: BenhNhan, ma_bac_si: str = None) -> dict:
+def chi_tiet_benh_nhan(db: Session, bn: BenhNhan, ma_bac_si: str = None, lich_su: list = None) -> dict:
+    """lich_su: kết quả lich_su_kham đã có sẵn (tránh truy vấn lại). Khóa bắt đầu bằng '_' là nội bộ, không trả ra ngoài."""
     hs = db.query(HoSoBenhAn).filter(HoSoBenhAn.MaBenhNhan == bn.MaBenhNhan).first()
-    lich_su = lich_su_kham(db, bn.MaBenhNhan, ma_bac_si)
+    if lich_su is None:
+        lich_su = lich_su_kham(db, bn.MaBenhNhan, ma_bac_si)
     gan_nhat = next((p["KetLuan"] or p["ChanDoan"] for p in lich_su if p["KetLuan"] or p["ChanDoan"]), "")
     return {
         "BenhNhan": {"MaBenhNhan": bn.MaBenhNhan, "HoTen": bn.HoTen, "NgaySinh": bn.NgaySinh.isoformat() if bn.NgaySinh else None,
@@ -48,5 +50,5 @@ def chi_tiet_benh_nhan(db: Session, bn: BenhNhan, ma_bac_si: str = None) -> dict
         # v2 bỏ cột HoSoBenhAn.KetQuaGanNhat: giữ khóa cũ cho giao diện, giá trị lấy từ kết luận phiếu khám gần nhất
         "HoSoBenhAn": {"TienSuBenh": hs.TienSuBenh if hs and hs.TienSuBenh else "", "KetQuaGanNhat": gan_nhat or "",
                        "GhiChu": hs.GhiChu if hs and hs.GhiChu else ""},
-        "LichSuKham": [{k: v for k, v in p.items() if k not in ("_don", "TenBacSi")} for p in lich_su],
+        "LichSuKham": [{k: v for k, v in p.items() if k != "TenBacSi" and not k.startswith("_")} for p in lich_su],
     }
