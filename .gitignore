@@ -40,3 +40,8 @@ MANIFEST
 seed_log.txt
 scratch/
 uploads/
+
+# Vercel CLI (chứa mã nhận diện, không đưa lên GitHub)
+.vercel/
+.env.local
+.env*.local
