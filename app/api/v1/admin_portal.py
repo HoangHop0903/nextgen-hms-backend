@@ -188,7 +188,8 @@ def update_account_status(ma_tk: str, req: UpdateStatusReq, db: Session = Depend
 # --- CHUYÊN KHOA ---
 @router.get("/specialties")
 def get_specialties(db: Session = Depends(get_db)):
-    return [ra_dict(c) for c in db.query(ChuyenKhoa).order_by(ChuyenKhoa.MaChuyenKhoa).all()]
+    so_phong = dict(db.query(PhongKham.MaChuyenKhoa, func.count(PhongKham.MaPhong)).group_by(PhongKham.MaChuyenKhoa).all())
+    return [dict(ra_dict(c), SoPhong=so_phong.get(c.MaChuyenKhoa, 0)) for c in db.query(ChuyenKhoa).order_by(ChuyenKhoa.MaChuyenKhoa).all()]
 
 
 class ChuyenKhoaReq(BaseModel):
@@ -663,7 +664,9 @@ def get_staffs_admin(response: Response, q: Optional[str] = Query(default=None, 
         query = query.filter(or_(_co(NhanVien.HoTen, mau), _co(NhanVien.SDT, mau), _co(NhanVien.MaNhanVien, mau)))
     if trangThai is not None:
         query = query.filter(NhanVien.TrangThai == trangThai)
-    return [ra_dict(n) for n in _cat_trang(query.order_by(NhanVien.MaNhanVien), response, trang, soDong).all()]
+    ds = _cat_trang(query.order_by(NhanVien.MaNhanVien), response, trang, soDong).all()
+    email = dict(db.query(TaiKhoan.MaTaiKhoan, TaiKhoan.Email).filter(TaiKhoan.MaTaiKhoan.in_([n.MaTaiKhoan for n in ds])).all()) if ds else {}
+    return [dict(ra_dict(n), Email=email.get(n.MaTaiKhoan)) for n in ds]
 
 
 class NhanVienReq(BaseModel):
@@ -717,13 +720,23 @@ def delete_staff(ma_nv: str, db: Session = Depends(get_db)):
 
 # --- BỆNH NHÂN VÀ LỊCH ĐẶT ---
 @router.get('/patients')
-def get_patients_admin(response: Response, q: Optional[str] = Query(default=None, max_length=100), trang: int = Query(default=1, ge=1),
+def get_patients_admin(response: Response, q: Optional[str] = Query(default=None, max_length=100), gioiTinh: Optional[str] = Query(default=None, max_length=10), trang: int = Query(default=1, ge=1),
                        soDong: Optional[int] = Query(default=None, ge=1, le=500), db: Session = Depends(get_db)):
     query = db.query(BenhNhan)
     if q and q.strip():
         mau = _mau_tim(q)
         query = query.filter(or_(_co(BenhNhan.HoTen, mau), _co(BenhNhan.SDT, mau), _co(BenhNhan.MaBenhNhan, mau)))
-    return [ra_dict(b) for b in _cat_trang(query.order_by(BenhNhan.MaBenhNhan), response, trang, soDong).all()]
+    if gioiTinh:
+        query = query.filter(BenhNhan.GioiTinh == gioiTinh)
+    ds = _cat_trang(query.order_by(BenhNhan.MaBenhNhan), response, trang, soDong).all()
+    ma = [b.MaBenhNhan for b in ds]
+    email = dict(db.query(TaiKhoan.MaTaiKhoan, TaiKhoan.Email).filter(TaiKhoan.MaTaiKhoan.in_([b.MaTaiKhoan for b in ds if b.MaTaiKhoan])).all()) if ds else {}
+    gan_nhat = dict(db.query(DatLichKham.MaBenhNhan, func.max(LichPhongKham.NgayKham)).select_from(DatLichKham)
+                    .join(LichLamViec, LichLamViec.MaLichLamViec == DatLichKham.MaLichLamViec)
+                    .join(LichPhongKham, LichPhongKham.MaLichPhong == LichLamViec.MaLichPhong)
+                    .filter(DatLichKham.MaBenhNhan.in_(ma), DatLichKham.TrangThai.in_(("Đã tiếp nhận", "Hoàn thành")), LichPhongKham.NgayKham <= bay_gio_vn().date())
+                    .group_by(DatLichKham.MaBenhNhan).all()) if ds else {}
+    return [dict(ra_dict(b), Email=email.get(b.MaTaiKhoan), LanKhamGanNhat=gan_nhat.get(b.MaBenhNhan)) for b in ds]
 
 
 @router.get("/patient/{ma_benh_nhan}")
@@ -757,10 +770,13 @@ def update_patient(ma_bn: str, pat: PatientUpdate, db: Session = Depends(get_db)
 @router.get('/bookings')
 def get_bookings_admin(response: Response, trangThai: Optional[str] = Query(default=None, max_length=20), tuNgay: Optional[date] = None, denNgay: Optional[date] = None,
                        maBacSi: Optional[str] = Query(default=None, max_length=10), q: Optional[str] = Query(default=None, max_length=100),
+                       maBenhNhan: Optional[str] = Query(default=None, max_length=10),
                        trang: int = Query(default=1, ge=1), soDong: Optional[int] = Query(default=None, ge=1, le=500), db: Session = Depends(get_db)):
-    """Lọc theo trạng thái, khoảng NGÀY KHÁM, bác sĩ, q (tên bệnh nhân hoặc mã lịch). Tổng số dòng ở tiêu đề X-Tong-So."""
-    query = (db.query(DatLichKham, BenhNhan.HoTen, BacSi.HoTen, LichPhongKham.NgayKham, CaKham.TenCa)
+    """Lọc theo trạng thái, khoảng NGÀY KHÁM, bác sĩ, bệnh nhân, q (tên bệnh nhân hoặc mã lịch). Tổng số dòng ở tiêu đề X-Tong-So."""
+    query = (db.query(DatLichKham, BenhNhan.HoTen, BacSi.HoTen, LichPhongKham.NgayKham, CaKham.TenCa, ChuyenKhoa.TenChuyenKhoa, BangGiaKham.GiaKham)
              .join(BenhNhan, BenhNhan.MaBenhNhan == DatLichKham.MaBenhNhan)
+             .join(BangGiaKham, BangGiaKham.MaBangGia == DatLichKham.MaBangGia)
+             .join(ChuyenKhoa, ChuyenKhoa.MaChuyenKhoa == BangGiaKham.MaChuyenKhoa)
              .join(LichLamViec, LichLamViec.MaLichLamViec == DatLichKham.MaLichLamViec)
              .join(BacSi, BacSi.MaBacSi == LichLamViec.MaBacSi)
              .join(LichPhongKham, LichPhongKham.MaLichPhong == LichLamViec.MaLichPhong)
@@ -773,13 +789,19 @@ def get_bookings_admin(response: Response, trangThai: Optional[str] = Query(defa
         query = query.filter(LichPhongKham.NgayKham <= denNgay)
     if maBacSi:
         query = query.filter(LichLamViec.MaBacSi == maBacSi)
+    if maBenhNhan:
+        query = query.filter(DatLichKham.MaBenhNhan == maBenhNhan)
     if q and q.strip():
         mau = _mau_tim(q)
         query = query.filter(or_(_co(BenhNhan.HoTen, mau), _co(DatLichKham.MaDatLich, mau)))
     rows = _cat_trang(query.order_by(DatLichKham.NgayDat.desc(), DatLichKham.MaDatLich), response, trang, soDong).all()
+    # Phí khám: hóa đơn phí khám của lượt (nếu có), không thì giá trong bảng giá. Chỉ để hiển thị, không ghi gì.
+    hd = {h.MaDatLich: h for h in db.query(HoaDon).filter(HoaDon.MaDatLich.in_([r[0].MaDatLich for r in rows]), HoaDon.LoaiHoaDon == "Khám").all()} if rows else {}
     return [{"MaDatLich": b.MaDatLich, "MaBenhNhan": b.MaBenhNhan, "TenBenhNhan": bn, "BacSi": bs, "NgayKham": ngay, "CaKham": ca,
-             "KhungGio": b.KhungGio.strftime("%H:%M"), "LyDoKham": b.LyDoKham, "TrangThai": b.TrangThai, "NgayDat": b.NgayDat}
-            for b, bn, bs, ngay, ca in rows]
+             "KhungGio": b.KhungGio.strftime("%H:%M"), "LyDoKham": b.LyDoKham, "TrangThai": b.TrangThai, "NgayDat": b.NgayDat,
+             "ChuyenKhoa": ck, "PhiKham": float(hd[b.MaDatLich].TongTien if b.MaDatLich in hd else gia or 0),
+             "ThanhToan": hd[b.MaDatLich].TrangThai if b.MaDatLich in hd else "Chưa thanh toán"}
+            for b, bn, bs, ngay, ca, ck, gia in rows]
 
 
 @router.delete('/bookings/{ma_dl}')
