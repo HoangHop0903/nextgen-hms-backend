@@ -642,11 +642,18 @@ def ds_thuoc(response: Response, q: Optional[str] = Query(default=None, max_leng
 def get_support_requests(response: Response, trangThai: Optional[str] = None, trang: int = Query(default=1, ge=1),
                          soDong: int = Query(default=200, ge=1, le=200), db: Session = Depends(get_db), staff: NhanVien = Depends(get_current_staff)):
     """Lọc theo trạng thái (ChoXuLy|DangXuLy|DaPhanHoi|DaDong). Mỗi yêu cầu kèm toàn bộ phản hồi, SĐT và lịch khám gần nhất của bệnh nhân."""
+    return danh_sach_ho_tro(db, response, trangThai, trang, soDong)
+
+
+def danh_sach_ho_tro(db: Session, response: Response, trangThai: Optional[str], trang: int, soDong: int, ma_yeu_cau: Optional[str] = None):
+    """Dùng chung cho nhân viên và quản trị (quản trị chỉ đọc). ma_yeu_cau: chỉ lấy một yêu cầu."""
     if trangThai is not None and trangThai not in TRANG_THAI_HO_TRO:
         raise HTTPException(status_code=422, detail="Trạng thái không hợp lệ")
     query = db.query(YeuCauHoTro, BenhNhan).join(BenhNhan, BenhNhan.MaBenhNhan == YeuCauHoTro.MaBenhNhan)
     if trangThai:
         query = query.filter(YeuCauHoTro.TrangThai == trangThai)
+    if ma_yeu_cau:
+        query = query.filter(YeuCauHoTro.MaYeuCau == ma_yeu_cau)
     rows = _phan_trang(query.order_by(desc(YeuCauHoTro.NgayGui), YeuCauHoTro.MaYeuCau), trang, soDong, response).all()
     phan_hoi, lich_gan_nhat = {}, {}
     if rows:

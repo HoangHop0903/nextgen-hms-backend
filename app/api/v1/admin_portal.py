@@ -4,13 +4,14 @@ from datetime import date
 from decimal import Decimal
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import extract, func
+from sqlalchemy import extract, func, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.core.dat_lich import doi_trang_thai
+from app.api.v1.staff_portal import _co, _mau_tim, _phan_trang, danh_sach_ho_tro
+from app.core.dat_lich import doi_trang_thai, khoa_lich_phong
 from app.core.database import get_db
 from app.core.ho_so import chi_tiet_benh_nhan
 from app.core.security import get_password_hash, mat_khau_hop_le
@@ -21,6 +22,16 @@ from app.models.models import (BacSi, BangGiaKham, BenhNhan, CaKham, ChuyenKhoa,
 from app.schemas.schemas import GIOI_TINH, SDT as KieuSDT, VAI_TRO
 
 router = APIRouter()
+
+
+def _cat_trang(query, response: Response, trang: int, so_dong: Optional[int]):
+    """Phân trang tùy chọn: KHÔNG gửi soDong thì trả toàn bộ (giữ hành vi cũ, không cắt âm thầm). Luôn có X-Tong-So."""
+    if so_dong is None:
+        response.headers["X-Tong-So"] = str(query.order_by(None).count())
+        return query
+    return _phan_trang(query, trang, so_dong, response)
+
+
 admin_hien_tai = Depends(yeu_cau_vai_tro("ADMIN"))
 
 
@@ -67,9 +78,20 @@ def get_stats(db: Session = Depends(get_db)):
 
 # --- TÀI KHOẢN ---
 @router.get("/accounts")
-def get_accounts(db: Session = Depends(get_db)):
-    return [{"MaTaiKhoan": a.MaTaiKhoan, "TenDangNhap": a.TenDangNhap, "Email": a.Email, "VaiTro": a.VaiTro, "TrangThai": a.TrangThai}
-            for a in db.query(TaiKhoan).order_by(TaiKhoan.MaTaiKhoan).all()]
+def get_accounts(response: Response, q: Optional[str] = Query(default=None, max_length=100), vaiTro: Optional[str] = Query(default=None, max_length=20),
+                 trangThai: Optional[bool] = None, trang: int = Query(default=1, ge=1), soDong: Optional[int] = Query(default=None, ge=1, le=500),
+                 db: Session = Depends(get_db)):
+    """Lọc theo q (tên đăng nhập, email, mã), vaiTro, trangThai. Tổng số dòng ở tiêu đề X-Tong-So; thân phản hồi vẫn là một mảng."""
+    query = db.query(TaiKhoan)
+    if q and q.strip():
+        mau = _mau_tim(q)
+        query = query.filter(or_(_co(TaiKhoan.TenDangNhap, mau), _co(TaiKhoan.Email, mau), _co(TaiKhoan.MaTaiKhoan, mau)))
+    if vaiTro:
+        query = query.filter(TaiKhoan.VaiTro == vaiTro.strip().upper())
+    if trangThai is not None:
+        query = query.filter(TaiKhoan.TrangThai == trangThai)
+    rows = _cat_trang(query.order_by(TaiKhoan.MaTaiKhoan), response, trang, soDong).all()
+    return [{"MaTaiKhoan": a.MaTaiKhoan, "TenDangNhap": a.TenDangNhap, "Email": a.Email, "VaiTro": a.VaiTro, "TrangThai": a.TrangThai} for a in rows]
 
 
 class CreateAccountReq(BaseModel):
@@ -99,19 +121,28 @@ def _mat_khau_bam(mat_khau: str) -> str:
     return get_password_hash(mat_khau)
 
 
-@router.post("/accounts")
-def create_account(req: CreateAccountReq, db: Session = Depends(get_db)):
-    vai_tro = req.VaiTro.strip().upper()
+def _them_tai_khoan(db: Session, ten_dang_nhap: str, mat_khau: str, email: Optional[str], vai_tro: str) -> str:
+    """Kiểm tra rồi thêm tài khoản (chưa commit). Dùng cho tạo tài khoản riêng và tạo bác sĩ/nhân viên kèm tài khoản."""
+    vai_tro = vai_tro.strip().upper()
     if vai_tro not in VAI_TRO:
         raise HTTPException(status_code=422, detail="Vai trò phải là một trong: " + ", ".join(VAI_TRO))
-    ten = req.TenDangNhap.strip()
+    ten = ten_dang_nhap.strip()
+    if len(ten) < 3 or len(ten) > 50:
+        raise HTTPException(status_code=422, detail="Tên đăng nhập từ 3 đến 50 ký tự")
     if ten.isascii() and ten.isdigit() and 10 <= len(ten) <= 11:
         raise HTTPException(status_code=422, detail="Tên đăng nhập không được chỉ gồm 10-11 chữ số")
     if db.query(TaiKhoan).filter(TaiKhoan.TenDangNhap == ten).first():
         raise HTTPException(status_code=400, detail="Tên đăng nhập đã tồn tại")
-    email = _email_hop_le(db, req.Email)
+    email = _email_hop_le(db, email)
     ma = tao_ma("TK")
-    db.add(TaiKhoan(MaTaiKhoan=ma, TenDangNhap=ten, MatKhau=_mat_khau_bam(req.MatKhau), Email=email, VaiTro=vai_tro, TrangThai=True))
+    db.add(TaiKhoan(MaTaiKhoan=ma, TenDangNhap=ten, MatKhau=_mat_khau_bam(mat_khau), Email=email, VaiTro=vai_tro, TrangThai=True))
+    db.flush()
+    return ma
+
+
+@router.post("/accounts")
+def create_account(req: CreateAccountReq, db: Session = Depends(get_db)):
+    ma = _them_tai_khoan(db, req.TenDangNhap, req.MatKhau, req.Email, req.VaiTro)
     db.commit()
     return {"message": "Account created", "MaTaiKhoan": ma}
 
@@ -131,7 +162,7 @@ def update_account_info(ma_tk: str, req: UpdateAccountReq, db: Session = Depends
     acc = _lay(db, TaiKhoan, ma_tk, "Not found")
     if req.mat_khau:
         acc.MatKhau = _mat_khau_bam(req.mat_khau)
-    if req.email:
+    if "email" in req.model_fields_set:  # gửi chuỗi rỗng hoặc null để xóa email
         acc.Email = _email_hop_le(db, req.email, ma_tk)
     if req.vai_tro:
         vai_tro = req.vai_tro.strip().upper()
@@ -190,8 +221,8 @@ def update_specialty(ma_ck: str, req: ChuyenKhoaUpdateReq, db: Session = Depends
     ck = _lay(db, ChuyenKhoa, ma_ck, 'Not found')
     if req.TenChuyenKhoa:
         ck.TenChuyenKhoa = req.TenChuyenKhoa.strip()
-    if req.MoTa:
-        ck.MoTa = req.MoTa
+    if "MoTa" in req.model_fields_set:
+        ck.MoTa = (req.MoTa or "").strip() or None
     db.commit()
     return {'message': 'Updated'}
 
@@ -257,8 +288,15 @@ def delete_room(ma_p: str, db: Session = Depends(get_db)):
 
 # --- THUỐC ---
 @router.get("/medicines")
-def get_medicines_admin(db: Session = Depends(get_db)):
-    return [ra_dict(t) for t in db.query(Thuoc).order_by(Thuoc.MaThuoc).all()]
+def get_medicines_admin(response: Response, q: Optional[str] = Query(default=None, max_length=100), trangThai: Optional[bool] = None,
+                        trang: int = Query(default=1, ge=1), soDong: Optional[int] = Query(default=None, ge=1, le=500), db: Session = Depends(get_db)):
+    query = db.query(Thuoc)
+    if q and q.strip():
+        mau = _mau_tim(q)
+        query = query.filter(or_(_co(Thuoc.TenThuoc, mau), _co(Thuoc.MaThuoc, mau)))
+    if trangThai is not None:
+        query = query.filter(Thuoc.TrangThai == trangThai)
+    return [ra_dict(t) for t in _cat_trang(query.order_by(Thuoc.MaThuoc), response, trang, soDong).all()]
 
 
 class ThuocReq(BaseModel):
@@ -299,8 +337,8 @@ def update_medicine(ma_t: str, req: ThuocUpdateReq, db: Session = Depends(get_db
         t.DonViTinh = req.DonViTinh.strip()
     if req.GiaThuoc is not None:
         t.GiaThuoc = req.GiaThuoc  # hóa đơn đã lập giữ đơn giá đã chụp, không đổi theo
-    if req.CachDung:
-        t.CachDung = req.CachDung
+    if "CachDung" in req.model_fields_set:
+        t.CachDung = (req.CachDung or "").strip() or None
     db.commit()
     return {'message': 'Updated'}
 
@@ -378,6 +416,90 @@ def create_doctor_schedule(req: ScheduleReq, db: Session = Depends(get_db)):
     return {"message": "Đã phân công lịch làm việc thành công", "MaLichPhong": lp.MaLichPhong}
 
 
+@router.get("/schedule")
+def get_schedule(tuNgay: Optional[date] = None, denNgay: Optional[date] = None, maBacSi: Optional[str] = Query(default=None, max_length=10),
+                 maPhong: Optional[str] = Query(default=None, max_length=10), maChuyenKhoa: Optional[str] = Query(default=None, max_length=10),
+                 db: Session = Depends(get_db)):
+    """Danh sách phân công (lịch làm việc) trong khoảng ngày, mặc định cả tháng hiện tại, tối đa 93 ngày. Kèm số lượt đã đặt (chưa hủy)."""
+    hom_nay = bay_gio_vn().date()
+    tu = tuNgay or hom_nay.replace(day=1)
+    den = denNgay or ((tu.replace(day=28) + datetime.timedelta(days=4)).replace(day=1) - datetime.timedelta(days=1))
+    if den < tu or (den - tu).days > 92:
+        raise HTTPException(status_code=422, detail="Khoảng ngày không hợp lệ (tối đa 93 ngày)")
+    query = (db.query(LichLamViec, LichPhongKham, CaKham, PhongKham, BacSi)
+             .join(LichPhongKham, LichPhongKham.MaLichPhong == LichLamViec.MaLichPhong)
+             .join(CaKham, CaKham.MaCaKham == LichPhongKham.MaCaKham)
+             .join(PhongKham, PhongKham.MaPhong == LichPhongKham.MaPhong)
+             .join(BacSi, BacSi.MaBacSi == LichLamViec.MaBacSi)
+             .filter(LichPhongKham.NgayKham.between(tu, den)))
+    if maBacSi:
+        query = query.filter(LichLamViec.MaBacSi == maBacSi)
+    if maPhong:
+        query = query.filter(LichPhongKham.MaPhong == maPhong)
+    if maChuyenKhoa:
+        query = query.filter(PhongKham.MaChuyenKhoa == maChuyenKhoa)
+    rows = query.order_by(LichPhongKham.NgayKham, CaKham.GioBatDau, PhongKham.MaPhong, LichLamViec.MaLichLamViec).all()
+    da_dat = {}
+    if rows:
+        da_dat = dict(db.query(DatLichKham.MaLichLamViec, func.count(DatLichKham.MaDatLich))
+                      .filter(DatLichKham.MaLichLamViec.in_([r[0].MaLichLamViec for r in rows]), DatLichKham.TrangThai != "Đã hủy")
+                      .group_by(DatLichKham.MaLichLamViec).all())
+    return [{"MaLichLamViec": llv.MaLichLamViec, "MaLichPhong": lp.MaLichPhong, "NgayKham": lp.NgayKham, "MaCaKham": ca.MaCaKham, "TenCa": ca.TenCa,
+             "GioBatDau": ca.GioBatDau.strftime("%H:%M"), "GioKetThuc": ca.GioKetThuc.strftime("%H:%M"), "MaPhong": ph.MaPhong, "TenPhong": ph.TenPhong,
+             "MaChuyenKhoa": ph.MaChuyenKhoa, "MaBacSi": bs.MaBacSi, "TenBacSi": bs.HoTen, "SoLuongToiDa": lp.SoLuongToiDa,
+             "SoDaDat": da_dat.get(llv.MaLichLamViec, 0), "TrangThai": llv.TrangThai, "TrangThaiLichPhong": lp.TrangThai}
+            for llv, lp, ca, ph, bs in rows]
+
+
+TT_LUOT_DANG_CHO = ("Chờ xác nhận", "Đã xác nhận", "Đã tiếp nhận")
+
+
+def _lich_lam_viec_khoa(db: Session, ma_llv: str):
+    """Khóa lịch phòng (thứ tự khóa thống nhất: lịch phòng trước) rồi trả (LichLamViec, LichPhongKham); 404 nếu không có."""
+    ma_lp = db.query(LichLamViec.MaLichPhong).filter(LichLamViec.MaLichLamViec == ma_llv).scalar()
+    if ma_lp is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy lịch làm việc")
+    khoa_lich_phong(db, ma_lp)
+    llv = db.query(LichLamViec).filter(LichLamViec.MaLichLamViec == ma_llv).with_for_update().first()
+    return llv, db.get(LichPhongKham, ma_lp)
+
+
+@router.delete("/schedule/{ma_llv}")
+def cancel_schedule(ma_llv: str, db: Session = Depends(get_db)):
+    """Hủy phân công (đặt trạng thái Ngưng, không xóa dòng). Từ chối nếu còn lượt đặt chưa khám hoặc ngày đã qua: hủy các lượt đó trước
+    (PUT /bookings/{ma}) để hệ thống ghi nhận hoàn tiền đúng."""
+    llv, lp = _lich_lam_viec_khoa(db, ma_llv)
+    if llv.TrangThai != "HoatDong":
+        raise HTTPException(status_code=409, detail="Phân công này đã ngưng trước đó")
+    if lp.NgayKham < bay_gio_vn().date():
+        raise HTTPException(status_code=400, detail="Không hủy phân công của ngày đã qua")
+    con = db.query(DatLichKham).filter(DatLichKham.MaLichLamViec == ma_llv, DatLichKham.TrangThai.in_(TT_LUOT_DANG_CHO)).count()
+    if con:
+        raise HTTPException(status_code=409, detail="Còn %d lượt đặt chưa khám trong ca này. Hãy hủy hoặc hoàn tất các lượt đó trước (Lịch khám)." % con)
+    llv.TrangThai = "Ngung"
+    db.commit()
+    return {"message": "Đã hủy phân công", "MaLichLamViec": ma_llv}
+
+
+class SucChuaReq(BaseModel):
+    SoLuongToiDa: int = Field(gt=0, le=500)
+
+
+@router.put("/schedule/{ma_llv}/capacity")
+def update_schedule_capacity(ma_llv: str, req: SucChuaReq, db: Session = Depends(get_db)):
+    """Đổi số lượt tối đa của lịch phòng; không được thấp hơn số lượt đã đặt (chưa hủy) của cả lịch phòng."""
+    llv, lp = _lich_lam_viec_khoa(db, ma_llv)
+    if lp.NgayKham < bay_gio_vn().date():
+        raise HTTPException(status_code=400, detail="Không sửa lịch của ngày đã qua")
+    da_dat = (db.query(DatLichKham).join(LichLamViec, LichLamViec.MaLichLamViec == DatLichKham.MaLichLamViec)
+              .filter(LichLamViec.MaLichPhong == lp.MaLichPhong, DatLichKham.TrangThai != "Đã hủy").count())
+    if req.SoLuongToiDa < da_dat:
+        raise HTTPException(status_code=409, detail="Đã có %d lượt đặt, số lượt tối đa không được thấp hơn" % da_dat)
+    lp.SoLuongToiDa = req.SoLuongToiDa
+    db.commit()
+    return {"message": "Đã cập nhật", "SoLuongToiDa": lp.SoLuongToiDa}
+
+
 # --- BẢNG GIÁ KHÁM ---
 @router.get("/prices")
 def get_prices(db: Session = Depends(get_db)):
@@ -440,8 +562,18 @@ def _tai_khoan_nhan_su(db: Session, ma_tk: str, vai_tro: str, tru_ma_tk: Optiona
 
 
 @router.get('/doctors')
-def get_doctors_admin(db: Session = Depends(get_db)):
-    return [ra_dict(b) for b in db.query(BacSi).order_by(BacSi.MaBacSi).all()]
+def get_doctors_admin(response: Response, q: Optional[str] = Query(default=None, max_length=100), maChuyenKhoa: Optional[str] = Query(default=None, max_length=10),
+                      trangThai: Optional[bool] = None, trang: int = Query(default=1, ge=1), soDong: Optional[int] = Query(default=None, ge=1, le=500),
+                      db: Session = Depends(get_db)):
+    query = db.query(BacSi)
+    if q and q.strip():
+        mau = _mau_tim(q)
+        query = query.filter(or_(_co(BacSi.HoTen, mau), _co(BacSi.SDT, mau), _co(BacSi.MaBacSi, mau)))
+    if maChuyenKhoa:
+        query = query.filter(BacSi.MaChuyenKhoa == maChuyenKhoa)
+    if trangThai is not None:
+        query = query.filter(BacSi.TrangThai == trangThai)
+    return [ra_dict(b) for b in _cat_trang(query.order_by(BacSi.MaBacSi), response, trang, soDong).all()]
 
 
 class BacSiReq(BaseModel):
@@ -452,23 +584,69 @@ class BacSiReq(BaseModel):
     SDT: Optional[KieuSDT] = None
 
 
+class BacSiTaoReq(BaseModel):
+    """Tạo bác sĩ: dùng tài khoản BACSI có sẵn (MaTaiKhoan) HOẶC tạo tài khoản mới cùng lúc (TenDangNhap + MatKhau, Email tùy chọn)."""
+    MaTaiKhoan: Optional[str] = Field(default=None, max_length=10)
+    TenDangNhap: Optional[str] = Field(default=None, max_length=50)
+    MatKhau: Optional[str] = Field(default=None, max_length=200)
+    Email: Optional[str] = Field(default=None, max_length=100)
+    MaChuyenKhoa: str
+    HoTen: str = Field(min_length=1, max_length=100)
+    HocVi: Optional[str] = Field(default=None, max_length=50)
+    SDT: Optional[KieuSDT] = None
+
+
+def _ma_tai_khoan_nhan_su(db: Session, req, vai_tro: str) -> str:
+    """Trả mã tài khoản dùng cho hồ sơ mới: tài khoản có sẵn (kiểm vai trò, chưa gán hồ sơ) hoặc tạo mới trong cùng giao dịch."""
+    if req.MaTaiKhoan:
+        if req.TenDangNhap or req.MatKhau:
+            raise HTTPException(status_code=422, detail="Chỉ chọn một: tài khoản có sẵn hoặc tạo tài khoản mới")
+        _tai_khoan_nhan_su(db, req.MaTaiKhoan, vai_tro)
+        return req.MaTaiKhoan
+    if not req.TenDangNhap or not req.MatKhau:
+        raise HTTPException(status_code=422, detail="Cần MaTaiKhoan, hoặc TenDangNhap và MatKhau để tạo tài khoản mới")
+    return _them_tai_khoan(db, req.TenDangNhap, req.MatKhau, req.Email, vai_tro)
+
+
 @router.post('/doctors')
-def create_doctor(req: BacSiReq, db: Session = Depends(get_db)):
-    _tai_khoan_nhan_su(db, req.MaTaiKhoan, "BACSI")
+def create_doctor(req: BacSiTaoReq, db: Session = Depends(get_db)):
     _lay(db, ChuyenKhoa, req.MaChuyenKhoa, "Chuyên khoa không tồn tại")
+    ma_tk = _ma_tai_khoan_nhan_su(db, req, "BACSI")
     ma = tao_ma("BS")
-    db.add(BacSi(MaBacSi=ma, MaTaiKhoan=req.MaTaiKhoan, MaChuyenKhoa=req.MaChuyenKhoa, HoTen=req.HoTen.strip(), HocVi=req.HocVi, SDT=req.SDT, TrangThai=True))
+    db.add(BacSi(MaBacSi=ma, MaTaiKhoan=ma_tk, MaChuyenKhoa=req.MaChuyenKhoa, HoTen=req.HoTen.strip(), HocVi=req.HocVi, SDT=req.SDT, TrangThai=True))
     db.commit()
-    return {'message': 'Created', "MaBacSi": ma}
+    return {'message': 'Created', "MaBacSi": ma, "MaTaiKhoan": ma_tk}
 
 
 @router.put('/doctors/{ma_bs}')
 def update_doctor(ma_bs: str, req: BacSiReq, db: Session = Depends(get_db)):
     bs = _lay(db, BacSi, ma_bs, 'Not found')
     _tai_khoan_nhan_su(db, req.MaTaiKhoan, "BACSI", tru_ma_tk=bs.MaTaiKhoan)
+    _lay(db, ChuyenKhoa, req.MaChuyenKhoa, "Chuyên khoa không tồn tại")
     bs.MaTaiKhoan, bs.MaChuyenKhoa, bs.HoTen, bs.HocVi, bs.SDT = req.MaTaiKhoan, req.MaChuyenKhoa, req.HoTen.strip(), req.HocVi, req.SDT
     db.commit()
     return {'message': 'Updated'}
+
+
+@router.put('/doctors/{ma_bs}/status')
+def update_doctor_status(ma_bs: str, req: UpdateStatusReq, db: Session = Depends(get_db)):
+    """Ngưng/mở lại bác sĩ (bác sĩ ngưng không đăng nhập vào cổng bác sĩ được). Ngưng bị từ chối khi còn lượt đặt chưa khám từ hôm nay trở đi."""
+    bs = _lay(db, BacSi, ma_bs, 'Not found')
+    if not req.status:
+        # chặn đua với đặt lịch đang chạy: khóa các lịch phòng tương lai của bác sĩ (cùng khóa advisory với luồng đặt lịch, theo thứ tự mã) rồi mới đếm
+        ma_lp = [m for (m,) in db.query(LichLamViec.MaLichPhong).join(LichPhongKham, LichPhongKham.MaLichPhong == LichLamViec.MaLichPhong)
+                 .filter(LichLamViec.MaBacSi == ma_bs, LichLamViec.TrangThai == "HoatDong", LichPhongKham.NgayKham >= bay_gio_vn().date()).order_by(LichLamViec.MaLichPhong)]
+        for m in ma_lp:
+            khoa_lich_phong(db, m)
+        con = (db.query(DatLichKham).join(LichLamViec, LichLamViec.MaLichLamViec == DatLichKham.MaLichLamViec)
+               .join(LichPhongKham, LichPhongKham.MaLichPhong == LichLamViec.MaLichPhong)
+               .filter(LichLamViec.MaBacSi == ma_bs, LichLamViec.TrangThai == "HoatDong", LichPhongKham.NgayKham >= bay_gio_vn().date(),
+                       DatLichKham.TrangThai.in_(TT_LUOT_DANG_CHO)).count())
+        if con:
+            raise HTTPException(status_code=409, detail="Bác sĩ còn %d lượt đặt chưa khám từ hôm nay trở đi. Hãy hủy hoặc hoàn tất các lượt đó trước (Lịch khám)." % con)
+    bs.TrangThai = req.status
+    db.commit()
+    return {"message": "Updated"}
 
 
 @router.delete('/doctors/{ma_bs}')
@@ -477,8 +655,15 @@ def delete_doctor(ma_bs: str, db: Session = Depends(get_db)):
 
 
 @router.get('/staffs')
-def get_staffs_admin(db: Session = Depends(get_db)):
-    return [ra_dict(n) for n in db.query(NhanVien).order_by(NhanVien.MaNhanVien).all()]
+def get_staffs_admin(response: Response, q: Optional[str] = Query(default=None, max_length=100), trangThai: Optional[bool] = None,
+                     trang: int = Query(default=1, ge=1), soDong: Optional[int] = Query(default=None, ge=1, le=500), db: Session = Depends(get_db)):
+    query = db.query(NhanVien)
+    if q and q.strip():
+        mau = _mau_tim(q)
+        query = query.filter(or_(_co(NhanVien.HoTen, mau), _co(NhanVien.SDT, mau), _co(NhanVien.MaNhanVien, mau)))
+    if trangThai is not None:
+        query = query.filter(NhanVien.TrangThai == trangThai)
+    return [ra_dict(n) for n in _cat_trang(query.order_by(NhanVien.MaNhanVien), response, trang, soDong).all()]
 
 
 class NhanVienReq(BaseModel):
@@ -488,13 +673,24 @@ class NhanVienReq(BaseModel):
     SDT: Optional[KieuSDT] = None
 
 
+class NhanVienTaoReq(BaseModel):
+    """Tạo nhân viên: dùng tài khoản NHANVIEN có sẵn (MaTaiKhoan) HOẶC tạo tài khoản mới cùng lúc (TenDangNhap + MatKhau)."""
+    MaTaiKhoan: Optional[str] = Field(default=None, max_length=10)
+    TenDangNhap: Optional[str] = Field(default=None, max_length=50)
+    MatKhau: Optional[str] = Field(default=None, max_length=200)
+    Email: Optional[str] = Field(default=None, max_length=100)
+    HoTen: str = Field(min_length=1, max_length=100)
+    ChucVu: Optional[str] = Field(default=None, max_length=50)
+    SDT: Optional[KieuSDT] = None
+
+
 @router.post('/staffs')
-def create_staff(req: NhanVienReq, db: Session = Depends(get_db)):
-    _tai_khoan_nhan_su(db, req.MaTaiKhoan, "NHANVIEN")
+def create_staff(req: NhanVienTaoReq, db: Session = Depends(get_db)):
+    ma_tk = _ma_tai_khoan_nhan_su(db, req, "NHANVIEN")
     ma = tao_ma("NV")
-    db.add(NhanVien(MaNhanVien=ma, MaTaiKhoan=req.MaTaiKhoan, HoTen=req.HoTen.strip(), ChucVu=req.ChucVu, SDT=req.SDT, TrangThai=True))
+    db.add(NhanVien(MaNhanVien=ma, MaTaiKhoan=ma_tk, HoTen=req.HoTen.strip(), ChucVu=req.ChucVu, SDT=req.SDT, TrangThai=True))
     db.commit()
-    return {'message': 'Created', "MaNhanVien": ma}
+    return {'message': 'Created', "MaNhanVien": ma, "MaTaiKhoan": ma_tk}
 
 
 @router.put('/staffs/{ma_nv}')
@@ -506,6 +702,14 @@ def update_staff(ma_nv: str, req: NhanVienReq, db: Session = Depends(get_db)):
     return {'message': 'Updated'}
 
 
+@router.put('/staffs/{ma_nv}/status')
+def update_staff_status(ma_nv: str, req: UpdateStatusReq, db: Session = Depends(get_db)):
+    """Ngưng/mở lại nhân viên (nhân viên ngưng không dùng được cổng nhân viên)."""
+    _lay(db, NhanVien, ma_nv, 'Not found').TrangThai = req.status
+    db.commit()
+    return {"message": "Updated"}
+
+
 @router.delete('/staffs/{ma_nv}')
 def delete_staff(ma_nv: str, db: Session = Depends(get_db)):
     return _xoa(db, _lay(db, NhanVien, ma_nv, 'Not found'), 'Không thể xoá nhân viên này vì liên kết khoá ngoại.', {'message': 'Deleted'})
@@ -513,8 +717,13 @@ def delete_staff(ma_nv: str, db: Session = Depends(get_db)):
 
 # --- BỆNH NHÂN VÀ LỊCH ĐẶT ---
 @router.get('/patients')
-def get_patients_admin(db: Session = Depends(get_db)):
-    return [ra_dict(b) for b in db.query(BenhNhan).order_by(BenhNhan.MaBenhNhan).all()]
+def get_patients_admin(response: Response, q: Optional[str] = Query(default=None, max_length=100), trang: int = Query(default=1, ge=1),
+                       soDong: Optional[int] = Query(default=None, ge=1, le=500), db: Session = Depends(get_db)):
+    query = db.query(BenhNhan)
+    if q and q.strip():
+        mau = _mau_tim(q)
+        query = query.filter(or_(_co(BenhNhan.HoTen, mau), _co(BenhNhan.SDT, mau), _co(BenhNhan.MaBenhNhan, mau)))
+    return [ra_dict(b) for b in _cat_trang(query.order_by(BenhNhan.MaBenhNhan), response, trang, soDong).all()]
 
 
 @router.get("/patient/{ma_benh_nhan}")
@@ -546,13 +755,28 @@ def update_patient(ma_bn: str, pat: PatientUpdate, db: Session = Depends(get_db)
 
 
 @router.get('/bookings')
-def get_bookings_admin(db: Session = Depends(get_db)):
-    rows = (db.query(DatLichKham, BenhNhan.HoTen, BacSi.HoTen, LichPhongKham.NgayKham, CaKham.TenCa)
-            .join(BenhNhan, BenhNhan.MaBenhNhan == DatLichKham.MaBenhNhan)
-            .join(LichLamViec, LichLamViec.MaLichLamViec == DatLichKham.MaLichLamViec)
-            .join(BacSi, BacSi.MaBacSi == LichLamViec.MaBacSi)
-            .join(LichPhongKham, LichPhongKham.MaLichPhong == LichLamViec.MaLichPhong)
-            .join(CaKham, CaKham.MaCaKham == LichPhongKham.MaCaKham).order_by(DatLichKham.NgayDat.desc()).all())
+def get_bookings_admin(response: Response, trangThai: Optional[str] = Query(default=None, max_length=20), tuNgay: Optional[date] = None, denNgay: Optional[date] = None,
+                       maBacSi: Optional[str] = Query(default=None, max_length=10), q: Optional[str] = Query(default=None, max_length=100),
+                       trang: int = Query(default=1, ge=1), soDong: Optional[int] = Query(default=None, ge=1, le=500), db: Session = Depends(get_db)):
+    """Lọc theo trạng thái, khoảng NGÀY KHÁM, bác sĩ, q (tên bệnh nhân hoặc mã lịch). Tổng số dòng ở tiêu đề X-Tong-So."""
+    query = (db.query(DatLichKham, BenhNhan.HoTen, BacSi.HoTen, LichPhongKham.NgayKham, CaKham.TenCa)
+             .join(BenhNhan, BenhNhan.MaBenhNhan == DatLichKham.MaBenhNhan)
+             .join(LichLamViec, LichLamViec.MaLichLamViec == DatLichKham.MaLichLamViec)
+             .join(BacSi, BacSi.MaBacSi == LichLamViec.MaBacSi)
+             .join(LichPhongKham, LichPhongKham.MaLichPhong == LichLamViec.MaLichPhong)
+             .join(CaKham, CaKham.MaCaKham == LichPhongKham.MaCaKham))
+    if trangThai:
+        query = query.filter(DatLichKham.TrangThai == trangThai)
+    if tuNgay:
+        query = query.filter(LichPhongKham.NgayKham >= tuNgay)
+    if denNgay:
+        query = query.filter(LichPhongKham.NgayKham <= denNgay)
+    if maBacSi:
+        query = query.filter(LichLamViec.MaBacSi == maBacSi)
+    if q and q.strip():
+        mau = _mau_tim(q)
+        query = query.filter(or_(_co(BenhNhan.HoTen, mau), _co(DatLichKham.MaDatLich, mau)))
+    rows = _cat_trang(query.order_by(DatLichKham.NgayDat.desc(), DatLichKham.MaDatLich), response, trang, soDong).all()
     return [{"MaDatLich": b.MaDatLich, "MaBenhNhan": b.MaBenhNhan, "TenBenhNhan": bn, "BacSi": bs, "NgayKham": ngay, "CaKham": ca,
              "KhungGio": b.KhungGio.strftime("%H:%M"), "LyDoKham": b.LyDoKham, "TrangThai": b.TrangThai, "NgayDat": b.NgayDat}
             for b, bn, bs, ngay, ca in rows]
@@ -573,3 +797,19 @@ def update_booking(ma_dl: str, book: BookingUpdate, db: Session = Depends(get_db
     doi_trang_thai(db, _lay(db, DatLichKham, ma_dl, "Không tìm thấy lịch khám"), book.TrangThai, "Quản trị %s đổi trạng thái" % tk_admin.MaTaiKhoan)
     db.commit()
     return {"msg": "Cập nhật trạng thái thành công"}
+
+
+# --- YÊU CẦU HỖ TRỢ (chỉ đọc; trả lời và đóng yêu cầu là việc của nhân viên)
+@router.get("/support-requests")
+def get_support_requests_admin(response: Response, trangThai: Optional[str] = None, trang: int = Query(default=1, ge=1),
+                               soDong: int = Query(default=200, ge=1, le=200), db: Session = Depends(get_db)):
+    return danh_sach_ho_tro(db, response, trangThai, trang, soDong)
+
+
+@router.get("/support-requests/{ma_yeu_cau}")
+def get_support_request_admin(ma_yeu_cau: str, response: Response, db: Session = Depends(get_db)):
+    ds = danh_sach_ho_tro(db, response, None, 1, 1, ma_yeu_cau=ma_yeu_cau)
+    if not ds:
+        raise HTTPException(status_code=404, detail="Không tìm thấy yêu cầu")
+    return ds[0]
+
