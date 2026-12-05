@@ -1,0 +1,104 @@
+"""Cài đặt trang chủ do quản trị chỉnh.
+- Quản trị (ADMIN): GET /admin/trang-web (xem cấu hình hiện tại), PUT /admin/trang-web/chu (tiêu đề/phụ đề banner; chuỗi rỗng = về mặc định),
+  POST/DELETE /admin/trang-anh/{khoa} (ảnh banner, ảnh giới thiệu 1 và 2).
+- Công khai: GET /public/trang-web (chỉ đọc), GET /public/trang-anh/{khoa} (ảnh).
+Ảnh nhận dạng theo NỘI DUNG (JPG/PNG/WEBP), 100..800.000 byte (trình duyệt tự thu nhỏ trước khi gửi). Chữ chỉ là văn bản thuần, giao diện hiển thị bằng textContent."""
+import time
+from typing import Optional
+
+from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.orm import Session
+
+from app.api.v1.anh_ho_so import kieu_anh
+from app.core.database import get_db
+from app.core.tien_ich import bay_gio_vn
+from app.models.models import AnhTrangWeb, CauHinhTrangWeb
+
+GIOI_HAN = 800_000
+TOI_THIEU = 100
+KHOA_ANH = ("banner", "gioi-thieu-1", "gioi-thieu-2")
+KHOA_CHU = {"TieuDe": "banner-tieu-de", "PhuDe": "banner-phu-de"}
+quan_tri = APIRouter()
+cong_khai = APIRouter()
+
+
+def _cau_hinh(db: Session) -> dict:
+    anh = {a.Khoa: a.NgayCapNhat for a in db.query(AnhTrangWeb.Khoa, AnhTrangWeb.NgayCapNhat)}
+    chu = {c.Khoa: c.GiaTri for c in db.query(CauHinhTrangWeb.Khoa, CauHinhTrangWeb.GiaTri)}
+    kq = {"anh": {k: ("/api/v1/public/trang-anh/%s?v=%d" % (k, int(anh[k].timestamp())) if k in anh else None) for k in KHOA_ANH}}
+    for ten, khoa in KHOA_CHU.items():
+        kq[ten] = chu.get(khoa)
+    return kq
+
+
+class ChuReq(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    TieuDe: Optional[str] = Field(default=None, max_length=200)
+    PhuDe: Optional[str] = Field(default=None, max_length=300)
+
+
+@quan_tri.get("/trang-web")
+def xem_cau_hinh(db: Session = Depends(get_db)):
+    return _cau_hinh(db)
+
+
+@quan_tri.put("/trang-web/chu")
+def doi_chu(req: ChuReq, db: Session = Depends(get_db)):
+    """Gửi chuỗi rỗng hoặc null để về chữ mặc định; không gửi trường nào thì giữ nguyên trường đó."""
+    for ten in req.model_fields_set:
+        khoa, gia_tri = KHOA_CHU[ten], (getattr(req, ten) or "").strip()
+        if not gia_tri:
+            db.query(CauHinhTrangWeb).filter(CauHinhTrangWeb.Khoa == khoa).delete()
+        else:
+            ghi = pg_insert(CauHinhTrangWeb).values(Khoa=khoa, GiaTri=gia_tri, NgayCapNhat=bay_gio_vn())
+            db.execute(ghi.on_conflict_do_update(index_elements=[CauHinhTrangWeb.Khoa], set_={"GiaTri": gia_tri, "NgayCapNhat": bay_gio_vn()}))
+    db.commit()
+    return _cau_hinh(db)
+
+
+def _kiem_khoa(khoa: str):
+    if khoa not in KHOA_ANH:
+        raise HTTPException(status_code=404, detail="Vị trí ảnh không hợp lệ")
+
+
+@quan_tri.post("/trang-anh/{khoa}")
+def tai_anh(khoa: str, file: UploadFile = File(...), db: Session = Depends(get_db)):
+    _kiem_khoa(khoa)
+    du_lieu = file.file.read(GIOI_HAN + 1)
+    if len(du_lieu) > GIOI_HAN:
+        raise HTTPException(status_code=413, detail="Ảnh quá lớn sau khi thu nhỏ (tối đa 800 KB)")
+    kieu = kieu_anh(du_lieu) if len(du_lieu) >= TOI_THIEU else None
+    if not kieu:
+        raise HTTPException(status_code=415, detail="Chỉ nhận ảnh JPG, PNG hoặc WEBP")
+    ghi = pg_insert(AnhTrangWeb).values(Khoa=khoa, KieuMime=kieu, DuLieu=du_lieu, NgayCapNhat=bay_gio_vn())
+    db.execute(ghi.on_conflict_do_update(index_elements=[AnhTrangWeb.Khoa], set_={"KieuMime": kieu, "DuLieu": du_lieu, "NgayCapNhat": bay_gio_vn()}))
+    db.commit()
+    return {"url": "/api/v1/public/trang-anh/%s?v=%d" % (khoa, int(time.time())), "kichThuoc": len(du_lieu)}
+
+
+@quan_tri.delete("/trang-anh/{khoa}")
+def xoa_anh(khoa: str, db: Session = Depends(get_db)):
+    """Xóa ảnh đã chọn: trang chủ quay về ảnh mặc định."""
+    _kiem_khoa(khoa)
+    db.query(AnhTrangWeb).filter(AnhTrangWeb.Khoa == khoa).delete()
+    db.commit()
+    return {"message": "Đã xóa ảnh, trang chủ dùng ảnh mặc định"}
+
+
+@cong_khai.get("/trang-web")
+def trang_web_cong_khai(response: Response, db: Session = Depends(get_db)):
+    response.headers["Cache-Control"] = "public, max-age=60"
+    return _cau_hinh(db)
+
+
+@cong_khai.get("/trang-anh/{khoa}")
+def xem_anh(khoa: str, db: Session = Depends(get_db)):
+    _kiem_khoa(khoa)
+    anh = db.get(AnhTrangWeb, khoa)
+    if not anh:
+        raise HTTPException(status_code=404, detail="Không có ảnh")
+    return Response(content=bytes(anh.DuLieu), media_type=anh.KieuMime,
+                    headers={"Cache-Control": "public, max-age=3600", "X-Content-Type-Options": "nosniff", "Content-Disposition": "inline",
+                             "Content-Security-Policy": "default-src 'none'; sandbox"})

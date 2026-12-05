@@ -339,3 +339,20 @@ class AnhBenhNhan(Base):
     KieuMime = Column(String(20), nullable=False)
     DuLieu = Column(LargeBinary, nullable=False)
     NgayCapNhat = Column(DateTime, nullable=False, server_default=text('now()'))
+
+
+class AnhTrangWeb(Base):
+    """Ảnh trang chủ do quản trị chọn (banner, ảnh phần giới thiệu); công khai."""
+    __tablename__ = 'AnhTrangWeb'
+    Khoa = Column(String(30), primary_key=True)
+    KieuMime = Column(String(20), nullable=False)
+    DuLieu = Column(LargeBinary, nullable=False)
+    NgayCapNhat = Column(DateTime, nullable=False, server_default=text('now()'))
+
+
+class CauHinhTrangWeb(Base):
+    """Chữ trang chủ do quản trị chỉnh (tiêu đề, phụ đề banner). Không có dòng = dùng chữ mặc định."""
+    __tablename__ = 'CauHinhTrangWeb'
+    Khoa = Column(String(30), primary_key=True)
+    GiaTri = Column(String(300), nullable=False)
+    NgayCapNhat = Column(DateTime, nullable=False, server_default=text('now()'))
