@@ -321,3 +321,21 @@ class AnhBacSi(Base):
     KieuMime = Column(String(20), nullable=False)
     DuLieu = Column(LargeBinary, nullable=False)
     NgayCapNhat = Column(DateTime, nullable=False, server_default=text('now()'))
+
+
+class AnhNhanVien(Base):
+    """Ảnh đại diện nhân viên (không công khai). Xem sql/13_anh_nhan_vien_benh_nhan.sql."""
+    __tablename__ = 'AnhNhanVien'
+    MaNhanVien = Column(String(10), ForeignKey('NhanVien.MaNhanVien', ondelete='CASCADE'), primary_key=True)
+    KieuMime = Column(String(20), nullable=False)
+    DuLieu = Column(LargeBinary, nullable=False)
+    NgayCapNhat = Column(DateTime, nullable=False, server_default=text('now()'))
+
+
+class AnhBenhNhan(Base):
+    """Ảnh đại diện bệnh nhân (dữ liệu cá nhân, không công khai)."""
+    __tablename__ = 'AnhBenhNhan'
+    MaBenhNhan = Column(String(10), ForeignKey('BenhNhan.MaBenhNhan', ondelete='CASCADE'), primary_key=True)
+    KieuMime = Column(String(20), nullable=False)
+    DuLieu = Column(LargeBinary, nullable=False)
+    NgayCapNhat = Column(DateTime, nullable=False, server_default=text('now()'))

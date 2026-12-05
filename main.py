@@ -73,7 +73,7 @@ app.add_middleware(
 
 @app.middleware("http")
 async def chan_anh_qua_lon(request: Request, call_next):
-    anh_bs = request.method == "POST" and "/admin/doctor-photo/" in request.url.path   # ảnh bác sĩ đã được trình duyệt thu nhỏ: chặn sớm trên 1 MB
+    anh_bs = request.method == "POST" and ("/admin/doctor-photo/" in request.url.path or "/admin/photo/" in request.url.path)   # ảnh bác sĩ đã được trình duyệt thu nhỏ: chặn sớm trên 1 MB
     if request.method == "POST" and (request.url.path.endswith("/auth/upload-avatar") or anh_bs):
         try:
             if int(request.headers.get("content-length", "0")) > (1_000_000 if anh_bs else GIOI_HAN_BODY_ANH):

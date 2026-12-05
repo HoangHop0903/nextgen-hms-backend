@@ -15,6 +15,8 @@ from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.gioi_han import GioiHan, lay_ip
+from starlette.concurrency import run_in_threadpool
+from app.api.v1.anh_ho_so import VAI_TRO_LOAI, luu_anh
 from app.core.security import get_password_hash, kiem_tra_mat_khau, lam_cham_gia, mat_khau_hop_le
 MAT_KHAU_GOOGLE = "google_oauth"  # giá trị đánh dấu tài khoản do Google tạo, chưa tự đặt mật khẩu
 from app.core.tien_ich import bay_gio_vn, tao_ma
@@ -85,13 +87,19 @@ def _loai_anh(du_lieu: bytes) -> Optional[str]:
 
 
 @router.post("/upload-avatar")
-async def upload_avatar(request: Request, file: UploadFile = File(...), tk: TaiKhoan = Depends(get_current_user_account)):
+async def upload_avatar(request: Request, file: UploadFile = File(...), tk: TaiKhoan = Depends(get_current_user_account), db: Session = Depends(get_db)):
     du_lieu = await file.read(GIOI_HAN_ANH + 1)
     if len(du_lieu) > GIOI_HAN_ANH:
         raise HTTPException(status_code=413, detail="Ảnh quá lớn (tối đa 2MB)")
     duoi = _loai_anh(du_lieu)
     if not duoi:
         raise HTTPException(status_code=415, detail="Chỉ nhận ảnh JPG, PNG hoặc WEBP")
+    # bác sĩ, nhân viên, bệnh nhân: lưu bền trong CSDL (tối đa 400 KB; trình duyệt tự thu nhỏ); quản trị giữ cách cũ (tệp)
+    loai = VAI_TRO_LOAI.get((tk.VaiTro or "").strip().upper())
+    ho_so = _ho_so_theo_vai_tro(db, tk) if loai else None
+    if ho_so is not None:
+        ma = ho_so.MaBacSi if loai == "doctor" else ho_so.MaNhanVien if loai == "staff" else ho_so.MaBenhNhan
+        return {"url": await run_in_threadpool(luu_anh, db, loai, ma, du_lieu)}
     os.makedirs(THU_MUC_ANH, exist_ok=True)
     ten = uuid.uuid4().hex + duoi
     with open(os.path.join(THU_MUC_ANH, ten), "wb") as f:
