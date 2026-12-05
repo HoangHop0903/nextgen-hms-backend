@@ -73,10 +73,11 @@ app.add_middleware(
 
 @app.middleware("http")
 async def chan_anh_qua_lon(request: Request, call_next):
-    if request.method == "POST" and request.url.path.endswith("/auth/upload-avatar"):
+    anh_bs = request.method == "POST" and "/admin/doctor-photo/" in request.url.path   # ảnh bác sĩ đã được trình duyệt thu nhỏ: chặn sớm trên 1 MB
+    if request.method == "POST" and (request.url.path.endswith("/auth/upload-avatar") or anh_bs):
         try:
-            if int(request.headers.get("content-length", "0")) > GIOI_HAN_BODY_ANH:
-                return JSONResponse(status_code=413, content={"detail": "Ảnh quá lớn (tối đa 2MB)"})
+            if int(request.headers.get("content-length", "0")) > (1_000_000 if anh_bs else GIOI_HAN_BODY_ANH):
+                return JSONResponse(status_code=413, content={"detail": "Ảnh quá lớn" + (" (tối đa 400 KB sau khi thu nhỏ)" if anh_bs else " (tối đa 2MB)")})
         except ValueError:
             return JSONResponse(status_code=400, content={"detail": "Content-Length không hợp lệ"})
     return await call_next(request)

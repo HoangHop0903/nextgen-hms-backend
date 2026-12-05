@@ -1,6 +1,6 @@
 """Mô hình dữ liệu khớp ERD v2 (24 bảng) + bảng BaiViet. Nguồn sự thật: ThietKeCSDL/sql/01_erd_v2_schema.sql,
 02_erd_v2_rules.sql, 03_bai_viet.sql. Các ràng buộc CHECK/UNIQUE/trigger nằm ở CSDL, mô hình chỉ khai báo cột và khóa."""
-from sqlalchemy import (Column, String, Boolean, Date, Time, Numeric, DateTime, ForeignKey, Integer, Text,
+from sqlalchemy import (LargeBinary, Column, String, Boolean, Date, Time, Numeric, DateTime, ForeignKey, Integer, Text,
                         SmallInteger, CheckConstraint, Index, text)
 from sqlalchemy.orm import relationship
 from app.core.database import Base
@@ -312,3 +312,12 @@ class BaiViet(Base):
         Index('uq_bv_thutu_noibat', 'ThuTuNoiBat', unique=True, postgresql_where=text('"ThuTuNoiBat" IS NOT NULL')),
         Index('ix_bv_trangthai_ngaydang', 'TrangThai', 'NgayDang'),
     )
+
+
+class AnhBacSi(Base):
+    """Ảnh đại diện bác sĩ (JPG/PNG/WEBP, tối đa 400.000 byte), lưu trong CSDL. Xem sql/12_anh_bac_si.sql."""
+    __tablename__ = 'AnhBacSi'
+    MaBacSi = Column(String(10), ForeignKey('BacSi.MaBacSi', ondelete='CASCADE'), primary_key=True)
+    KieuMime = Column(String(20), nullable=False)
+    DuLieu = Column(LargeBinary, nullable=False)
+    NgayCapNhat = Column(DateTime, nullable=False, server_default=text('now()'))
