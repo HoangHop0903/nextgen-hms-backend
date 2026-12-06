@@ -1,5 +1,6 @@
 """Mô hình dữ liệu khớp ERD v2 (24 bảng) + bảng BaiViet. Nguồn sự thật: ThietKeCSDL/sql/01_erd_v2_schema.sql,
 02_erd_v2_rules.sql, 03_bai_viet.sql. Các ràng buộc CHECK/UNIQUE/trigger nằm ở CSDL, mô hình chỉ khai báo cột và khóa."""
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy import (LargeBinary, Column, String, Boolean, Date, Time, Numeric, DateTime, ForeignKey, Integer, Text,
                         SmallInteger, CheckConstraint, Index, text)
 from sqlalchemy.orm import relationship
@@ -82,6 +83,7 @@ class ChuyenKhoa(Base):
     TenChuyenKhoa = Column(String(100), nullable=False, unique=True)
     MoTa = Column(String(255))
     TrangThai = Column(Boolean, nullable=False, server_default=text('true'))
+    MauKham = Column(String(10))  # mẫu khám áp dụng (PK-NTQ...), null = mẫu chung
 
 
 class PhongKham(Base):
@@ -107,6 +109,7 @@ class BacSi(Base):
     Email = Column(String(100))
     AnhDaiDien = Column(String(255))
     TrangThai = Column(Boolean, nullable=False, server_default=text('true'))
+    TapTaiNha = Column(Boolean, nullable=False, server_default=text('false'))  # được lập liệu trình tập tại nhà
 
     taikhoan = relationship("TaiKhoan")
     chuyenkhoa = relationship("ChuyenKhoa")
@@ -356,3 +359,12 @@ class CauHinhTrangWeb(Base):
     Khoa = Column(String(30), primary_key=True)
     GiaTri = Column(String(300), nullable=False)
     NgayCapNhat = Column(DateTime, nullable=False, server_default=text('now()'))
+
+
+class PhieuKhamMoRong(Base):
+    """Phần hỏi bệnh, sinh hiệu, khám chuyên khoa của phiếu khám (khóa-giá trị theo mẫu khám)."""
+    __tablename__ = 'PhieuKhamMoRong'
+    MaPhieuKham = Column(String(10), ForeignKey('PhieuKham.MaPhieuKham', ondelete='CASCADE'), primary_key=True)
+    MauKham = Column(String(10), nullable=False)
+    DuLieu = Column(JSONB, nullable=False)
+    NgayLap = Column(DateTime, nullable=False, server_default=text('now()'))

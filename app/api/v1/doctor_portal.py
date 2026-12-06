@@ -5,8 +5,10 @@ NGUYÊN TẮC QUYỀN: bác sĩ chỉ thao tác trên bệnh nhân/lượt khám
 (LichLamViec.MaBacSi -> DatLichKham). Không thuộc về mình thì trả 404 (che luôn việc đối tượng có tồn tại hay không)."""
 import calendar
 import datetime
+import json
+import math
 from decimal import Decimal
-from typing import List, Optional
+from typing import Dict, List, Optional, Union
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.security import OAuth2PasswordBearer
@@ -21,7 +23,7 @@ from app.core.ho_so import chi_tiet_benh_nhan, lich_su_kham
 from app.core.tien_ich import bay_gio_vn, tao_ma
 from app.core.xac_thuc import tai_khoan_tu_token
 from app.models.models import (BacSi, BenhNhan, CaKham, ChiTietDonThuoc, ChiTietHoaDon, ChuyenKhoa, DatLichKham, DonThuoc, HoaDon,
-                               HoSoBenhAn, LichLamViec, LichPhongKham, PhieuKham, PhieuTiepNhan, PhongKham, Thuoc)
+                               HoSoBenhAn, LichLamViec, LichPhongKham, PhieuKham, PhieuKhamMoRong, PhieuTiepNhan, PhongKham, Thuoc)
 
 router = APIRouter()
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login")
@@ -108,6 +110,7 @@ def get_my_info(doctor: BacSi = Depends(get_current_doctor), db: Session = Depen
         .filter(DatLichKham.TrangThai == "Hoàn thành").one())
     return {"MaBacSi": doctor.MaBacSi, "HoTen": doctor.HoTen, "HocVi": doctor.HocVi, "SDT": doctor.SDT, "AnhDaiDien": doctor.AnhDaiDien,
             "Email": doctor.Email, "MaChuyenKhoa": doctor.MaChuyenKhoa, "ChuyenKhoa": doctor.chuyenkhoa.TenChuyenKhoa if doctor.chuyenkhoa else None,
+            "MauKham": doctor.chuyenkhoa.MauKham if doctor.chuyenkhoa else None, "TapTaiNha": bool(doctor.TapTaiNha),
             "ThongKe": {"TongLuotDaKham": tong, "SoBenhNhan": so_bn, "LuotThangNay": thang}}
 
 
@@ -466,6 +469,33 @@ class PrescriptionInlineReq(BaseModel):
     Dong: List[PrescriptionDetailReq] = Field(min_length=1, max_length=50)
 
 
+class MoRongReq(BaseModel):
+    """Phần hỏi bệnh, sinh hiệu, khám chuyên khoa theo mẫu khám của chuyên khoa (khóa-giá trị chữ hoặc số)."""
+    model_config = ConfigDict(extra="forbid")
+    MauKham: str = Field(pattern=r"^PK-[A-Z]{2,4}$")
+    DuLieu: Dict[str, Union[str, int, float]] = Field(max_length=60)
+
+    @model_validator(mode="after")
+    def gon(self):
+        gon = {}
+        for k, v in self.DuLieu.items():
+            if not (1 <= len(k) <= 40) or not k.replace("_", "").isalnum():
+                raise ValueError("Tên trường không hợp lệ: %s" % k[:40])
+            if isinstance(v, float) and not math.isfinite(v):
+                raise ValueError("Trường %s không phải số hợp lệ" % k)
+            if isinstance(v, str):
+                v = v.strip()
+                if len(v) > 1000:
+                    raise ValueError("Trường %s quá dài (tối đa 1000 ký tự)" % k)
+                if not v:
+                    continue
+            gon[k] = v
+        if len(json.dumps(gon, ensure_ascii=False)) > 7500:   # đo đúng độ dài chuỗi JSON sẽ lưu (CSDL giới hạn 8000)
+            raise ValueError("Nội dung khám quá dài")
+        self.DuLieu = gon
+        return self
+
+
 class CompleteConsultationRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     MaPhieuTiepNhan: str = Field(max_length=10)
@@ -474,6 +504,7 @@ class CompleteConsultationRequest(BaseModel):
     KetLuan: Optional[str] = Field(default=None, max_length=255)
     GhiChu: Optional[str] = Field(default=None, max_length=255)
     DonThuoc: Optional[PrescriptionInlineReq] = None
+    MoRong: Optional[MoRongReq] = None
 
     @model_validator(mode="after")
     def co_chan_doan_hoac_ket_luan(self):
@@ -490,7 +521,14 @@ def hoan_thanh_kham(req: CompleteConsultationRequest, doctor: BacSi = Depends(ge
     ptn = _lay_phieu_tiep_nhan(db, doctor, ma_phieu_tiep_nhan=req.MaPhieuTiepNhan)
     booking = _kiem_tra_co_the_kham(db, ptn)
     bay_gio = bay_gio_vn()
+    if req.MoRong:
+        mau = doctor.chuyenkhoa.MauKham if doctor.chuyenkhoa else None
+        if mau and req.MoRong.MauKham != mau:
+            raise HTTPException(status_code=422, detail="Mẫu khám %s không đúng với chuyên khoa của bác sĩ (%s)" % (req.MoRong.MauKham, mau))
     pk = _tao_phieu_kham(db, ptn, bay_gio, req.TrieuChung, req.ChanDoan, req.KetLuan, _cat(req.GhiChu))
+    if req.MoRong and req.MoRong.DuLieu:
+        db.add(PhieuKhamMoRong(MaPhieuKham=pk.MaPhieuKham, MauKham=req.MoRong.MauKham, DuLieu=req.MoRong.DuLieu))
+        db.flush()
     dt = hd = None
     if req.DonThuoc:
         dt, hd = _tao_don_thuoc(db, pk, booking.MaDatLich, req.DonThuoc.GhiChu, req.DonThuoc.Dong, bay_gio)
@@ -499,3 +537,46 @@ def hoan_thanh_kham(req: CompleteConsultationRequest, doctor: BacSi = Depends(ge
         db.refresh(hd)
     return {"message": "Hoàn thành khám", "MaPhieuKham": pk.MaPhieuKham, "MaDatLich": booking.MaDatLich, "TrangThai": "Hoàn thành",
             "MaDonThuoc": dt.MaDonThuoc if dt else None, "MaHoaDon": hd.MaHoaDon if hd else None, "TongTien": float(hd.TongTien) if hd else None}
+
+
+# ------------------------------------------------------------------ Lịch sử khám của tôi
+def _truy_van_luot_da_kham(db: Session, doctor: BacSi, *cot):
+    return (_luot_cua_toi(db, doctor, *cot).join(PhieuTiepNhan, PhieuTiepNhan.MaDatLich == DatLichKham.MaDatLich)
+            .join(PhieuKham, PhieuKham.MaPhieuTiepNhan == PhieuTiepNhan.MaPhieuTiepNhan).join(BenhNhan, BenhNhan.MaBenhNhan == DatLichKham.MaBenhNhan))
+
+
+@router.get("/visits")
+def lich_su_kham_cua_toi(response: Response, tuNgay: Optional[datetime.date] = None, denNgay: Optional[datetime.date] = None, q: Optional[str] = Query(default=None, max_length=100),
+                         trang: int = Query(default=1, ge=1), soDong: int = Query(default=20, ge=1, le=100), doctor: BacSi = Depends(get_current_doctor), db: Session = Depends(get_db)):
+    """Các lượt đã khám xong của chính bác sĩ, mới nhất trước. Lọc theo khoảng ngày khám, tìm theo tên / mã bệnh nhân. Tổng ở X-Tong-So."""
+    query = _truy_van_luot_da_kham(db, doctor, PhieuKham, BenhNhan, LichPhongKham.NgayKham, DatLichKham.MaDatLich)
+    if tuNgay:
+        query = query.filter(LichPhongKham.NgayKham >= tuNgay)
+    if denNgay:
+        query = query.filter(LichPhongKham.NgayKham <= denNgay)
+    if q and q.strip():
+        mau = _mau_tim(q)
+        query = query.filter(or_(_co(BenhNhan.HoTen, mau), _co(BenhNhan.MaBenhNhan, mau), _co(PhieuKham.MaPhieuKham, mau)))
+    rows = _phan_trang(query.order_by(LichPhongKham.NgayKham.desc(), PhieuKham.NgayKham.desc(), PhieuKham.MaPhieuKham), trang, soDong, response).all()
+    return [{"MaPhieuKham": pk.MaPhieuKham, "MaDatLich": ma_dl, "NgayKham": ngay, "MaBenhNhan": bn.MaBenhNhan, "HoTen": bn.HoTen, "ChuyenKhoa": doctor.chuyenkhoa.TenChuyenKhoa if doctor.chuyenkhoa else None,
+             "ChanDoan": pk.ChanDoan, "TrangThai": "Đã hoàn tất"} for pk, bn, ngay, ma_dl in rows]
+
+
+@router.get("/visits/{ma_phieu_kham}")
+def chi_tiet_luot_kham(ma_phieu_kham: str, doctor: BacSi = Depends(get_current_doctor), db: Session = Depends(get_db)):
+    """Chi tiết một lượt đã khám của chính bác sĩ: phiếu khám, phần mở rộng theo mẫu khám, đơn thuốc. Lượt của người khác -> 404."""
+    row = _truy_van_luot_da_kham(db, doctor, PhieuKham, BenhNhan, LichPhongKham.NgayKham).filter(PhieuKham.MaPhieuKham == ma_phieu_kham).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Không tìm thấy lượt khám")
+    pk, bn, ngay = row
+    mr = db.get(PhieuKhamMoRong, pk.MaPhieuKham)
+    dt = db.query(DonThuoc).filter(DonThuoc.MaPhieuKham == pk.MaPhieuKham).first()
+    dong = []
+    if dt:
+        dong = [{"TenThuoc": ten, "DonViTinh": dvt, "SoLuong": ct.SoLuong, "LieuDung": ct.LieuDung, "SoNgayDung": ct.SoNgayDung}
+                for ct, ten, dvt in db.query(ChiTietDonThuoc, Thuoc.TenThuoc, Thuoc.DonViTinh).join(Thuoc, Thuoc.MaThuoc == ChiTietDonThuoc.MaThuoc)
+                .filter(ChiTietDonThuoc.MaDonThuoc == dt.MaDonThuoc).order_by(ChiTietDonThuoc.MaCTDT)]
+    return {"MaPhieuKham": pk.MaPhieuKham, "NgayKham": ngay, "BenhNhan": {"MaBenhNhan": bn.MaBenhNhan, "HoTen": bn.HoTen, "NgaySinh": bn.NgaySinh, "GioiTinh": bn.GioiTinh, "SDT": bn.SDT},
+            "TrieuChung": pk.TrieuChung, "ChanDoan": pk.ChanDoan, "KetLuan": pk.KetLuan, "GhiChu": pk.GhiChu,
+            "MoRong": {"MauKham": mr.MauKham, "DuLieu": mr.DuLieu} if mr else None,
+            "DonThuoc": {"MaDonThuoc": dt.MaDonThuoc, "NgayKe": dt.NgayKe, "GhiChu": dt.GhiChu, "ChiTiet": dong} if dt else None}

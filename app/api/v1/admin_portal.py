@@ -192,15 +192,19 @@ def get_specialties(db: Session = Depends(get_db)):
     return [dict(ra_dict(c), SoPhong=so_phong.get(c.MaChuyenKhoa, 0)) for c in db.query(ChuyenKhoa).order_by(ChuyenKhoa.MaChuyenKhoa).all()]
 
 
+MAU_KHAM = r"^PK-[A-Z]{2,4}$"   # mẫu khám áp dụng cho chuyên khoa (PK-NTQ, PK-NHI, PK-NGO, PK-TMH, PK-DL, PK-CXK...)
+
+
 class ChuyenKhoaReq(BaseModel):
     TenChuyenKhoa: str = Field(min_length=1, max_length=100)
     MoTa: Optional[str] = Field(default=None, max_length=255)
+    MauKham: Optional[str] = Field(default=None, pattern=MAU_KHAM)
 
 
 @router.post("/specialties")
 def create_specialty(req: ChuyenKhoaReq, db: Session = Depends(get_db)):
     ma = tao_ma("CK")
-    db.add(ChuyenKhoa(MaChuyenKhoa=ma, TenChuyenKhoa=req.TenChuyenKhoa.strip(), MoTa=req.MoTa, TrangThai=True))
+    db.add(ChuyenKhoa(MaChuyenKhoa=ma, TenChuyenKhoa=req.TenChuyenKhoa.strip(), MoTa=req.MoTa, MauKham=req.MauKham, TrangThai=True))
     db.commit()
     return {"message": "Created", "MaChuyenKhoa": ma}
 
@@ -215,6 +219,7 @@ def update_specialty_status(ma_ck: str, req: UpdateStatusReq, db: Session = Depe
 class ChuyenKhoaUpdateReq(BaseModel):
     TenChuyenKhoa: Optional[str] = Field(default=None, max_length=100)
     MoTa: Optional[str] = Field(default=None, max_length=255)
+    MauKham: Optional[str] = Field(default=None, pattern=MAU_KHAM)
 
 
 @router.put('/specialties/{ma_ck}')
@@ -224,6 +229,8 @@ def update_specialty(ma_ck: str, req: ChuyenKhoaUpdateReq, db: Session = Depends
         ck.TenChuyenKhoa = req.TenChuyenKhoa.strip()
     if "MoTa" in req.model_fields_set:
         ck.MoTa = (req.MoTa or "").strip() or None
+    if "MauKham" in req.model_fields_set:
+        ck.MauKham = req.MauKham
     db.commit()
     return {'message': 'Updated'}
 
@@ -583,6 +590,7 @@ class BacSiReq(BaseModel):
     HoTen: str = Field(min_length=1, max_length=100)
     HocVi: Optional[str] = Field(default=None, max_length=50)
     SDT: Optional[KieuSDT] = None
+    TapTaiNha: Optional[bool] = None   # cho phép lập liệu trình tập tại nhà; không gửi = giữ nguyên
 
 
 class BacSiTaoReq(BaseModel):
@@ -595,6 +603,7 @@ class BacSiTaoReq(BaseModel):
     HoTen: str = Field(min_length=1, max_length=100)
     HocVi: Optional[str] = Field(default=None, max_length=50)
     SDT: Optional[KieuSDT] = None
+    TapTaiNha: bool = False
 
 
 def _ma_tai_khoan_nhan_su(db: Session, req, vai_tro: str) -> str:
@@ -614,9 +623,51 @@ def create_doctor(req: BacSiTaoReq, db: Session = Depends(get_db)):
     _lay(db, ChuyenKhoa, req.MaChuyenKhoa, "Chuyên khoa không tồn tại")
     ma_tk = _ma_tai_khoan_nhan_su(db, req, "BACSI")
     ma = tao_ma("BS")
-    db.add(BacSi(MaBacSi=ma, MaTaiKhoan=ma_tk, MaChuyenKhoa=req.MaChuyenKhoa, HoTen=req.HoTen.strip(), HocVi=req.HocVi, SDT=req.SDT, TrangThai=True))
+    db.add(BacSi(MaBacSi=ma, MaTaiKhoan=ma_tk, MaChuyenKhoa=req.MaChuyenKhoa, HoTen=req.HoTen.strip(), HocVi=req.HocVi, SDT=req.SDT, TapTaiNha=req.TapTaiNha, TrangThai=True))
     db.commit()
     return {'message': 'Created', "MaBacSi": ma, "MaTaiKhoan": ma_tk}
+
+
+def _luot_chua_hoan_tat(db: Session, ma_bs: str):
+    """Các ca từ hôm nay trở đi của bác sĩ còn lượt đặt chưa khám xong: [(ngày, ca, phòng, số lượt)]."""
+    return (db.query(LichPhongKham.NgayKham, CaKham.TenCa, PhongKham.TenPhong, func.count(DatLichKham.MaDatLich))
+            .select_from(DatLichKham).join(LichLamViec, LichLamViec.MaLichLamViec == DatLichKham.MaLichLamViec)
+            .join(LichPhongKham, LichPhongKham.MaLichPhong == LichLamViec.MaLichPhong).join(CaKham, CaKham.MaCaKham == LichPhongKham.MaCaKham)
+            .join(PhongKham, PhongKham.MaPhong == LichPhongKham.MaPhong)
+            .filter(LichLamViec.MaBacSi == ma_bs, LichLamViec.TrangThai == "HoatDong", LichPhongKham.NgayKham >= bay_gio_vn().date(), DatLichKham.TrangThai.in_(TT_LUOT_DANG_CHO))
+            .group_by(LichPhongKham.NgayKham, CaKham.TenCa, PhongKham.TenPhong).order_by(LichPhongKham.NgayKham, CaKham.TenCa).all())
+
+
+LY_DO_LICH = "Bác sĩ đã có lịch làm việc nên hệ thống (quy tắc RB-40) không cho đổi chuyên khoa. Muốn chuyển khoa, hãy ngưng bác sĩ này và tạo bác sĩ mới ở khoa mới."
+
+
+def _ly_do_chan_doi_khoa(db: Session, ma_bs: str) -> Optional[str]:
+    """Lý do không đổi được chuyên khoa (None nếu đổi được). Trigger RB-40 chặn khi bác sĩ có BẤT KỲ dòng lịch làm việc nào; kiểm trước để báo rõ."""
+    ds = _luot_chua_hoan_tat(db, ma_bs)
+    if ds:
+        return "Còn %d lượt khám chưa hoàn tất từ hôm nay trở đi. Hãy hoàn tất hoặc hủy các lượt đó trước." % sum(d[3] for d in ds)
+    if db.query(LichLamViec.MaLichLamViec).filter(LichLamViec.MaBacSi == ma_bs).first():
+        return LY_DO_LICH
+    return None
+
+
+def _chan_doi_khoa(db: Session, ma_bs: str):
+    ly_do = _ly_do_chan_doi_khoa(db, ma_bs)
+    if ly_do:
+        raise HTTPException(status_code=409, detail="Chưa thể đổi khoa: " + ly_do)
+
+
+@router.get("/doctors/{ma_bs}/doi-khoa")
+def kiem_tra_doi_khoa(ma_bs: str, maChuyenKhoa: str = Query(max_length=10), db: Session = Depends(get_db)):
+    """Xem trước khi đổi chuyên khoa: khoa/mẫu hiện tại và đề nghị, các ca còn lượt chưa hoàn tất, và có đổi được không (kèm lý do)."""
+    bs = _lay(db, BacSi, ma_bs, 'Not found')
+    moi = _lay(db, ChuyenKhoa, maChuyenKhoa, "Chuyên khoa không tồn tại")
+    cu = bs.chuyenkhoa
+    ds = _luot_chua_hoan_tat(db, ma_bs)
+    ly_do = _ly_do_chan_doi_khoa(db, ma_bs)
+    return {"MaBacSi": bs.MaBacSi, "HoTen": bs.HoTen, "KhoaHienTai": cu.TenChuyenKhoa if cu else None, "MauHienTai": cu.MauKham if cu else None,
+            "KhoaDeNghi": moi.TenChuyenKhoa, "MauDuKien": moi.MauKham, "ChoPhepDoi": ly_do is None, "LyDo": ly_do,
+            "CacCa": [{"Ngay": d[0], "Ca": d[1], "Phong": d[2], "SoLuotChuaHoanTat": d[3]} for d in ds]}
 
 
 @router.put('/doctors/{ma_bs}')
@@ -624,7 +675,11 @@ def update_doctor(ma_bs: str, req: BacSiReq, db: Session = Depends(get_db)):
     bs = _lay(db, BacSi, ma_bs, 'Not found')
     _tai_khoan_nhan_su(db, req.MaTaiKhoan, "BACSI", tru_ma_tk=bs.MaTaiKhoan)
     _lay(db, ChuyenKhoa, req.MaChuyenKhoa, "Chuyên khoa không tồn tại")
+    if req.MaChuyenKhoa != bs.MaChuyenKhoa:
+        _chan_doi_khoa(db, bs.MaBacSi)
     bs.MaTaiKhoan, bs.MaChuyenKhoa, bs.HoTen, bs.HocVi, bs.SDT = req.MaTaiKhoan, req.MaChuyenKhoa, req.HoTen.strip(), req.HocVi, req.SDT
+    if req.TapTaiNha is not None:
+        bs.TapTaiNha = req.TapTaiNha
     db.commit()
     return {'message': 'Updated'}
 

@@ -2,6 +2,7 @@ import logging
 import os
 from contextlib import asynccontextmanager
 
+from fastapi.exceptions import RequestValidationError
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -95,6 +96,13 @@ def _la_noi_bo(request: Request) -> bool:
         return False
     finally:
         db.close()
+
+
+@app.exception_handler(RequestValidationError)
+async def loi_dau_vao(request: Request, exc: RequestValidationError):
+    """422 gọn: bỏ 'input'/'ctx' (có thể chứa NaN/Infinity làm hỏng việc trả JSON và lặp lại dữ liệu người dùng gửi)."""
+    chi_tiet = [{"loc": list(e.get("loc", [])), "msg": str(e.get("msg", "")), "type": e.get("type", "")} for e in exc.errors()]
+    return JSONResponse(status_code=422, content={"detail": chi_tiet})
 
 
 @app.exception_handler(DBAPIError)
