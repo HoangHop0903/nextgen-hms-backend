@@ -251,13 +251,16 @@ class YeuCauHoTro(Base):
     NoiDung = Column(String(500), nullable=False)
     NgayGui = Column(DateTime, nullable=False)
     TrangThai = Column(String(20), nullable=False, server_default='ChoXuLy')  # ChoXuLy|DangXuLy|DaPhanHoi|DaDong
+    BenhNhanXemLuc = Column(DateTime)   # lần cuối bệnh nhân mở hội thoại (null = chưa)
+    NhanVienXemLuc = Column(DateTime)   # lần cuối nhân viên mở hội thoại
 
 
 class PhanHoiHoTro(Base):
     __tablename__ = 'PhanHoiHoTro'
     MaPhanHoi = Column(String(10), primary_key=True)
     MaYeuCau = Column(String(10), ForeignKey('YeuCauHoTro.MaYeuCau'), nullable=False)
-    MaNhanVien = Column(String(10), ForeignKey('NhanVien.MaNhanVien'), nullable=False)
+    MaNhanVien = Column(String(10), ForeignKey('NhanVien.MaNhanVien'))   # null khi người gửi là bệnh nhân
+    NguoiGui = Column(String(10), nullable=False, server_default='NhanVien')   # NhanVien|BenhNhan
     NoiDung = Column(String(500), nullable=False)
     NgayPhanHoi = Column(DateTime, nullable=False)
 

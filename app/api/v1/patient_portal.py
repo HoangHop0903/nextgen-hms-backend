@@ -14,6 +14,7 @@ from sqlalchemy import desc, func, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.core import ho_tro
 from app.core.database import get_db
 from app.core.gioi_han import GioiHan, lay_ip
 from app.core.ho_so import chi_tiet_benh_nhan, lich_su_kham
@@ -556,8 +557,28 @@ def delete_family(ma_nguoi_nha: str, patient: BenhNhan = Depends(get_current_pat
 
 
 # ------------------------------------------------------------------ Hỗ trợ
+class TinNhanReq(BaseModel):
+    """Tin nhắn trong hội thoại. DaThayDen: thời điểm tin cuối mà bệnh nhân đã thấy trên màn hình (để tin mới đến cùng lúc không bị coi là đã đọc)."""
+    NoiDung: str = Field(min_length=1, max_length=500)
+    DaThayDen: Optional[datetime.datetime] = None
+
+    @field_validator("NoiDung")
+    @classmethod
+    def khong_chi_khoang_trang(cls, v: str) -> str:
+        if not v.strip():
+            raise ValueError("Nội dung không được để trống")
+        return v
+
+
 class SupportReq(BaseModel):
     NoiDung: str = Field(min_length=1, max_length=500)
+
+    @field_validator("NoiDung")
+    @classmethod
+    def khong_chi_khoang_trang(cls, v: str) -> str:
+        if not v.strip():
+            raise ValueError("Nội dung không được để trống")
+        return v
 
 
 @router.post("/support")
@@ -570,12 +591,68 @@ def create_support_request(req: SupportReq, patient: BenhNhan = Depends(get_curr
 
 @router.get("/support")
 def get_support_requests(patient: BenhNhan = Depends(get_current_patient), db: Session = Depends(get_db)):
+    """Danh sách hội thoại của tôi (mới nhất trước): tin cuối, số tin nhân viên chưa đọc. PhanHoi = phản hồi gần nhất của nhân viên (như cũ)."""
+    ds = db.query(YeuCauHoTro).filter(YeuCauHoTro.MaBenhNhan == patient.MaBenhNhan).order_by(desc(YeuCauHoTro.NgayGui), YeuCauHoTro.MaYeuCau).all()
+    tin, chua_doc = ho_tro.tin_nhan(db, ds, hien_ten_nhan_vien=False), ho_tro.so_tin_nhan_chua_doc_cua_benh_nhan(db, ds)
     result = []
-    for r in db.query(YeuCauHoTro).filter(YeuCauHoTro.MaBenhNhan == patient.MaBenhNhan).order_by(desc(YeuCauHoTro.NgayGui)).all():
-        ph = db.query(PhanHoiHoTro).filter(PhanHoiHoTro.MaYeuCau == r.MaYeuCau).order_by(desc(PhanHoiHoTro.NgayPhanHoi)).first()
+    for r in ds:
+        ds_tin = tin[r.MaYeuCau]; nv = [t for t in ds_tin if t["NguoiGui"] == "NhanVien"]; cuoi = ds_tin[-1]
         result.append({"MaYeuCau": r.MaYeuCau, "NoiDung": r.NoiDung, "NgayGui": r.NgayGui, "TrangThai": r.TrangThai,
-                       "PhanHoi": ph.NoiDung if ph else None, "NgayPhanHoi": ph.NgayPhanHoi if ph else None})
+                       "PhanHoi": nv[-1]["NoiDung"] if nv else None, "NgayPhanHoi": nv[-1]["Ngay"] if nv else None,
+                       "SoTin": len(ds_tin), "TinCuoi": cuoi["NoiDung"], "NguoiGuiCuoi": cuoi["NguoiGui"], "NgayTinCuoi": cuoi["Ngay"], "ChuaDoc": chua_doc[r.MaYeuCau]})
     return result
+
+
+@router.get("/support/unread-count")
+def so_ho_tro_chua_doc(patient: BenhNhan = Depends(get_current_patient), db: Session = Depends(get_db)):
+    """Số hội thoại có tin nhân viên chưa đọc (hiện ở thanh điều hướng)."""
+    ds = db.query(YeuCauHoTro).filter(YeuCauHoTro.MaBenhNhan == patient.MaBenhNhan).all()
+    return {"SoYeuCau": sum(1 for v in ho_tro.so_tin_nhan_chua_doc_cua_benh_nhan(db, ds).values() if v)}
+
+
+def _yeu_cau_cua_toi(db: Session, patient: BenhNhan, ma: str, khoa: bool = False) -> YeuCauHoTro:
+    q = db.query(YeuCauHoTro).filter(YeuCauHoTro.MaYeuCau == ma, YeuCauHoTro.MaBenhNhan == patient.MaBenhNhan)   # của người khác = 404 (che việc tồn tại)
+    yc = (q.with_for_update() if khoa else q).first()
+    if yc is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy yêu cầu hỗ trợ")
+    return yc
+
+
+@router.get("/support/{ma_yeu_cau}")
+def hoi_thoai_ho_tro(ma_yeu_cau: str, patient: BenhNhan = Depends(get_current_patient), db: Session = Depends(get_db)):
+    """Toàn bộ hội thoại (tin cũ trước). Mở hội thoại = đã đọc."""
+    yc = _yeu_cau_cua_toi(db, patient, ma_yeu_cau)
+    kq = ho_tro.tin_nhan(db, [yc], hien_ten_nhan_vien=False)[yc.MaYeuCau]
+    yc.BenhNhanXemLuc = kq[-1]["Ngay"]   # đã đọc tới tin mới nhất hiện có
+    db.commit()
+    return {"MaYeuCau": yc.MaYeuCau, "TrangThai": yc.TrangThai, "NgayGui": yc.NgayGui, "TinNhan": kq}
+
+
+@router.post("/support/{ma_yeu_cau}/messages")
+def gui_tin_ho_tro(ma_yeu_cau: str, req: TinNhanReq, patient: BenhNhan = Depends(get_current_patient), db: Session = Depends(get_db)):
+    """Bệnh nhân nhắn thêm trong hội thoại của mình. Hội thoại đã đóng thì không nhắn được; nhân viên chưa trả lời thì tối đa
+    5 tin liên tiếp (ho_tro.TOI_DA_TIN_LIEN_TIEP). Tin mới đưa hội thoại về 'Chờ xử lý' để nhân viên thấy."""
+    yc = _yeu_cau_cua_toi(db, patient, ma_yeu_cau, khoa=True)
+    if yc.TrangThai == "DaDong":
+        raise HTTPException(status_code=409, detail="Yêu cầu đã đóng. Hãy gửi một yêu cầu hỗ trợ mới.")
+    tin = ho_tro.tin_nhan(db, [yc], hien_ten_nhan_vien=False)[yc.MaYeuCau]
+    if len(tin) >= ho_tro.TOI_DA_TIN_MOI_YEU_CAU:
+        raise HTTPException(status_code=409, detail="Hội thoại đã quá dài. Hãy gửi một yêu cầu hỗ trợ mới.")
+    lien_tiep = 0
+    for t in reversed(tin):
+        if t["NguoiGui"] != "BenhNhan":
+            break
+        lien_tiep += 1
+    if lien_tiep >= ho_tro.TOI_DA_TIN_LIEN_TIEP:
+        raise HTTPException(status_code=429, detail="Bạn đã gửi %d tin liên tiếp. Vui lòng chờ nhân viên trả lời." % ho_tro.TOI_DA_TIN_LIEN_TIEP)
+    bay_gio = ho_tro.thoi_diem_tin_tiep(db, yc)
+    moc_doc = ho_tro.moc_da_thay(db, yc, req.DaThayDen)   # tính TRƯỚC khi thêm tin: tin nhân viên đến sau mốc này vẫn là chưa đọc
+    db.add(PhanHoiHoTro(MaPhanHoi=tao_ma("PH"), MaYeuCau=yc.MaYeuCau, MaNhanVien=None, NguoiGui="BenhNhan", NoiDung=req.NoiDung.strip(), NgayPhanHoi=bay_gio))
+    yc.TrangThai = "ChoXuLy"
+    if yc.BenhNhanXemLuc is None or moc_doc > yc.BenhNhanXemLuc:
+        yc.BenhNhanXemLuc = moc_doc
+    db.commit()
+    return {"message": "Đã gửi tin nhắn", "MaYeuCau": yc.MaYeuCau, "TrangThai": yc.TrangThai}
 
 
 # ------------------------------------------------------------------ Hóa đơn và thanh toán VNPay

@@ -16,6 +16,7 @@ from app.api.v1.patient_portal import (CHO_XAC_NHAN, NOI_DUNG_THU_TRUNG, DA_HUY,
                                        _tao_lich_va_hoa_don, _thong_tin_benh_nhan, cap_nhat_ho_so, chi_tiet_hoa_don, get_doctor_schedule,
                                        get_doctors, get_services)
 from app.core.dat_lich import TRANG_THAI_DAT_LICH, doi_trang_thai, khoa_lich_phong, ma_lich_phong_cua
+from app.core import ho_tro
 from app.core.database import get_db
 from app.core.tien_ich import bay_gio_vn, tao_ma
 from app.core.xac_thuc import tai_khoan_tu_token
@@ -638,6 +639,13 @@ def ds_thuoc(response: Response, q: Optional[str] = Query(default=None, max_leng
 
 
 # ------------------------------------------------------------------ Yêu cầu hỗ trợ
+@router.get("/support-requests/unread-count")
+def so_yeu_cau_chua_doc(db: Session = Depends(get_db), staff: NhanVien = Depends(get_current_staff)):
+    """Số hội thoại chưa đóng có tin mới của bệnh nhân mà chưa ai mở (hiện trên thanh điều hướng)."""
+    ds = db.query(YeuCauHoTro).filter(YeuCauHoTro.TrangThai != "DaDong").all()
+    return {"SoYeuCau": sum(1 for v in ho_tro.nhan_vien_chua_doc(db, ds).values() if v)}
+
+
 @router.get("/support-requests")
 def get_support_requests(response: Response, trangThai: Optional[str] = None, trang: int = Query(default=1, ge=1),
                          soDong: int = Query(default=200, ge=1, le=200), db: Session = Depends(get_db), staff: NhanVien = Depends(get_current_staff)):
@@ -656,24 +664,34 @@ def danh_sach_ho_tro(db: Session, response: Response, trangThai: Optional[str], 
         query = query.filter(YeuCauHoTro.MaYeuCau == ma_yeu_cau)
     rows = _phan_trang(query.order_by(desc(YeuCauHoTro.NgayGui), YeuCauHoTro.MaYeuCau), trang, soDong, response).all()
     phan_hoi, lich_gan_nhat = {}, {}
+    ds_yc = [r for r, _ in rows]
+    tin_theo = ho_tro.tin_nhan(db, ds_yc) if rows else {}
+    chua_doc = ho_tro.nhan_vien_chua_doc(db, ds_yc) if rows else {}
     if rows:
-        for ph, ten_nv in (db.query(PhanHoiHoTro, NhanVien.HoTen).join(NhanVien, NhanVien.MaNhanVien == PhanHoiHoTro.MaNhanVien)
-                           .filter(PhanHoiHoTro.MaYeuCau.in_([r.MaYeuCau for r, _ in rows])).order_by(PhanHoiHoTro.NgayPhanHoi, PhanHoiHoTro.MaPhanHoi)):
-            phan_hoi.setdefault(ph.MaYeuCau, []).append({"MaPhanHoi": ph.MaPhanHoi, "NoiDung": ph.NoiDung, "NgayPhanHoi": ph.NgayPhanHoi,
-                                                         "TenNhanVien": ten_nv})
+        for ma_yc, ds_tin in tin_theo.items():
+            phan_hoi[ma_yc] = [{"MaPhanHoi": t["Ma"], "NoiDung": t["NoiDung"], "NgayPhanHoi": t["Ngay"], "TenNhanVien": t["Ten"], "NguoiGui": t["NguoiGui"]} for t in ds_tin[1:]]
         for dl, ngay in (db.query(DatLichKham, LichPhongKham.NgayKham)
                          .join(LichLamViec, LichLamViec.MaLichLamViec == DatLichKham.MaLichLamViec)
                          .join(LichPhongKham, LichPhongKham.MaLichPhong == LichLamViec.MaLichPhong)
                          .filter(DatLichKham.MaBenhNhan.in_({bn.MaBenhNhan for _, bn in rows}), DatLichKham.TrangThai != DA_HUY)
                          .order_by(desc(LichPhongKham.NgayKham), desc(DatLichKham.KhungGio))):
             lich_gan_nhat.setdefault(dl.MaBenhNhan, {"MaDatLich": dl.MaDatLich, "NgayKham": ngay, "KhungGio": _hhmm(dl.KhungGio), "TrangThai": dl.TrangThai})
+    def phan_hoi_nv_cuoi(ma):   # phản hồi gần nhất của NHÂN VIÊN (giữ nguyên ý nghĩa trường PhanHoi cũ)
+        ds = [t for t in phan_hoi.get(ma, []) if t["NguoiGui"] == "NhanVien"]
+        return ds[-1]["NoiDung"] if ds else None
     return [{"MaYeuCau": r.MaYeuCau, "MaBenhNhan": bn.MaBenhNhan, "TenBenhNhan": bn.HoTen, "SDT": bn.SDT, "NoiDung": r.NoiDung, "NgayGui": r.NgayGui,
-             "TrangThai": r.TrangThai, "PhanHoi": phan_hoi[r.MaYeuCau][-1]["NoiDung"] if r.MaYeuCau in phan_hoi else None,
-             "PhanHoiTatCa": phan_hoi.get(r.MaYeuCau, []), "LichKhamGanNhat": lich_gan_nhat.get(bn.MaBenhNhan)} for r, bn in rows]
+             "TrangThai": r.TrangThai, "PhanHoi": phan_hoi_nv_cuoi(r.MaYeuCau),
+             "PhanHoiTatCa": phan_hoi.get(r.MaYeuCau, []), "SoTin": len(tin_theo.get(r.MaYeuCau, [])), "ChuaDoc": chua_doc.get(r.MaYeuCau, False),
+             "LichKhamGanNhat": lich_gan_nhat.get(bn.MaBenhNhan)} for r, bn in rows]
 
 
 class ReplySupportReq(BaseModel):
     NoiDung: str = Field(min_length=1, max_length=500)
+    DaThayDen: Optional[datetime.datetime] = None   # tin cuối nhân viên đã thấy khi bấm gửi (tin bệnh nhân đến sau đó vẫn là chưa đọc, chưa xử lý)
+
+
+class DaDocReq(BaseModel):
+    DaThayDen: Optional[datetime.datetime] = None
 
 
 @router.post("/support-requests/{ma_yeu_cau}/reply")
@@ -683,11 +701,29 @@ def reply_support_request(ma_yeu_cau: str, req: ReplySupportReq, db: Session = D
         raise HTTPException(status_code=404, detail="Không tìm thấy yêu cầu")
     if yc.TrangThai == "DaDong":
         raise HTTPException(status_code=409, detail="Yêu cầu đã đóng, không phản hồi thêm được")
-    db.add(PhanHoiHoTro(MaPhanHoi=tao_ma("PH"), MaYeuCau=ma_yeu_cau, MaNhanVien=staff.MaNhanVien, NoiDung=req.NoiDung.strip(),
-                        NgayPhanHoi=max(bay_gio_vn(), yc.NgayGui)))
-    yc.TrangThai = "DaPhanHoi"
+    moc = ho_tro.moc_da_thay(db, yc, req.DaThayDen)
+    co_tin_moi = req.DaThayDen is not None and ho_tro.hoat_dong_benh_nhan_moi_nhat(db, [yc])[yc.MaYeuCau] > moc   # bệnh nhân vừa nhắn thêm mà nhân viên chưa thấy
+    ngay = ho_tro.thoi_diem_tin_tiep(db, yc)
+    db.add(PhanHoiHoTro(MaPhanHoi=tao_ma("PH"), MaYeuCau=ma_yeu_cau, MaNhanVien=staff.MaNhanVien, NguoiGui="NhanVien", NoiDung=req.NoiDung.strip(), NgayPhanHoi=ngay))
+    if not co_tin_moi:
+        yc.TrangThai = "DaPhanHoi"
+    if yc.NhanVienXemLuc is None or (ngay if not co_tin_moi else moc) > yc.NhanVienXemLuc:
+        yc.NhanVienXemLuc = ngay if not co_tin_moi else moc
     db.commit()
-    return {"message": "Đã phản hồi thành công"}
+    return {"message": "Đã phản hồi thành công", "CoTinMoi": co_tin_moi, "TrangThai": yc.TrangThai}
+
+
+@router.put("/support-requests/{ma_yeu_cau}/read")
+def danh_dau_da_doc(ma_yeu_cau: str, req: Optional[DaDocReq] = None, db: Session = Depends(get_db), staff: NhanVien = Depends(get_current_staff)):
+    """Nhân viên mở hội thoại: ghi nhận đã đọc (để đếm tin chưa đọc)."""
+    yc = db.query(YeuCauHoTro).filter(YeuCauHoTro.MaYeuCau == ma_yeu_cau).first()
+    if not yc:
+        raise HTTPException(status_code=404, detail="Không tìm thấy yêu cầu")
+    moc = ho_tro.moc_da_thay(db, yc, req.DaThayDen if req else None)
+    if yc.NhanVienXemLuc is None or moc > yc.NhanVienXemLuc:
+        yc.NhanVienXemLuc = moc
+    db.commit()
+    return {"message": "Đã đánh dấu đã đọc"}
 
 
 @router.put("/support-requests/{ma_yeu_cau}/close")
