@@ -374,8 +374,15 @@ def _chi_tiet_day_du(db: Session, lt: LieuTrinhPhucHoi) -> dict:
     return _lieu_trinh_dict(lt, ct.get(lt.MaLieuTrinh, []), tk, ten_bn=ten_bn)
 
 
+def _bs_duoc_lap_lieu_trinh(bs: BacSi = Depends(get_current_doctor)) -> BacSi:
+    """Chỉ bác sĩ được quản trị cấp quyền 'Tập tại nhà' (BacSi.TapTaiNha) mới lập/sửa/kích hoạt liệu trình. Xem và kết thúc liệu trình đã có thì không cần."""
+    if not bs.TapTaiNha:
+        raise HTTPException(status_code=403, detail="Tài khoản của bạn chưa được cấp quyền lập liệu trình tập tại nhà. Liên hệ quản trị viên.")
+    return bs
+
+
 @bac_si.post("/plans")
-def lap_lieu_trinh(req: LieuTrinhReq, bs: BacSi = Depends(get_current_doctor), db: Session = Depends(get_db)):
+def lap_lieu_trinh(req: LieuTrinhReq, bs: BacSi = Depends(_bs_duoc_lap_lieu_trinh), db: Session = Depends(get_db)):
     """Lập liệu trình cho bệnh nhân CÓ lượt đã duyệt với bác sĩ này. Mặc định ở bản nháp (sửa được); KichHoat=true để bắt đầu ngay."""
     _kiem_tra_ngay(req.NgayBatDau, req.NgayKetThuc, kiem_qua_khu=True)
     _kiem_tra_chi_tiet(req.ChiTiet)
@@ -430,7 +437,7 @@ def chi_tiet_lieu_trinh(ma_lieu_trinh: str, bs: BacSi = Depends(get_current_doct
 
 
 @bac_si.put("/plans/{ma_lieu_trinh}")
-def sua_lieu_trinh(ma_lieu_trinh: str, req: LieuTrinhSuaReq, bs: BacSi = Depends(get_current_doctor), db: Session = Depends(get_db)):
+def sua_lieu_trinh(ma_lieu_trinh: str, req: LieuTrinhSuaReq, bs: BacSi = Depends(_bs_duoc_lap_lieu_trinh), db: Session = Depends(get_db)):
     """Sửa liệu trình khi còn là bản nháp. Đã bắt đầu thì không sửa (muốn đổi: hủy và lập liệu trình mới)."""
     lt = _lieu_trinh_cua_toi(db, bs, ma_lieu_trinh, khoa=True)
     if lt.TrangThai != "Nhap":
@@ -454,6 +461,8 @@ def sua_lieu_trinh(ma_lieu_trinh: str, req: LieuTrinhSuaReq, bs: BacSi = Depends
 @bac_si.put("/plans/{ma_lieu_trinh}/status")
 def doi_trang_thai_lieu_trinh(ma_lieu_trinh: str, req: DoiTrangThaiReq, bs: BacSi = Depends(get_current_doctor), db: Session = Depends(get_db)):
     """Nhap -> DangThucHien | Huy;  DangThucHien -> HoanThanh | Huy. Liệu trình đã kết thúc (HoanThanh, Huy) không đổi nữa."""
+    if req.TrangThai == "DangThucHien" and not bs.TapTaiNha:   # giao liệu trình cho bệnh nhân cần quyền; hoàn thành/hủy liệu trình đã có thì không
+        raise HTTPException(status_code=403, detail="Tài khoản của bạn chưa được cấp quyền lập liệu trình tập tại nhà. Liên hệ quản trị viên.")
     lt = _lieu_trinh_cua_toi(db, bs, ma_lieu_trinh, khoa=True)
     hop_le = {"Nhap": ("DangThucHien", "Huy"), "DangThucHien": ("HoanThanh", "Huy")}.get(lt.TrangThai, ())
     if req.TrangThai not in hop_le:

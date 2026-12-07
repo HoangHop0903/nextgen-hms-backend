@@ -591,6 +591,11 @@ class BacSiReq(BaseModel):
     HocVi: Optional[str] = Field(default=None, max_length=50)
     SDT: Optional[KieuSDT] = None
     TapTaiNha: Optional[bool] = None   # cho phép lập liệu trình tập tại nhà; không gửi = giữ nguyên
+    # hồ sơ giới thiệu (popup trang chủ): không gửi = giữ nguyên; gửi null/chuỗi rỗng = xóa
+    KinhNghiemNam: Optional[int] = Field(default=None, ge=0, le=60)
+    GioiThieu: Optional[str] = Field(default=None, max_length=600)
+    ChuyenMon: Optional[str] = Field(default=None, max_length=300)
+    ThanhTich: Optional[str] = Field(default=None, max_length=1500)
 
 
 class BacSiTaoReq(BaseModel):
@@ -680,6 +685,10 @@ def update_doctor(ma_bs: str, req: BacSiReq, db: Session = Depends(get_db)):
     bs.MaTaiKhoan, bs.MaChuyenKhoa, bs.HoTen, bs.HocVi, bs.SDT = req.MaTaiKhoan, req.MaChuyenKhoa, req.HoTen.strip(), req.HocVi, req.SDT
     if req.TapTaiNha is not None:
         bs.TapTaiNha = req.TapTaiNha
+    for cot in ("KinhNghiemNam", "GioiThieu", "ChuyenMon", "ThanhTich"):
+        if cot in req.model_fields_set:
+            v = getattr(req, cot)
+            setattr(bs, cot, (v.strip() or None) if isinstance(v, str) else v)
     db.commit()
     return {'message': 'Updated'}
 

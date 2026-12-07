@@ -110,6 +110,10 @@ class BacSi(Base):
     AnhDaiDien = Column(String(255))
     TrangThai = Column(Boolean, nullable=False, server_default=text('true'))
     TapTaiNha = Column(Boolean, nullable=False, server_default=text('false'))  # được lập liệu trình tập tại nhà
+    KinhNghiemNam = Column(SmallInteger)   # hiện ở popup bác sĩ trên trang chủ
+    GioiThieu = Column(String(600))
+    ChuyenMon = Column(String(300))
+    ThanhTich = Column(String(1500))       # mỗi dòng một thành tích
 
     taikhoan = relationship("TaiKhoan")
     chuyenkhoa = relationship("ChuyenKhoa")
@@ -277,6 +281,7 @@ class HoaDon(Base):
     NgayThanhToan = Column(DateTime)
     TrangThai = Column(String(20), nullable=False, server_default='Chưa thanh toán')  # Chưa thanh toán | Đã thanh toán
     PhuongThucThanhToan = Column(String(20))  # VNPay | TienMat
+    MaNhanVienThu = Column(String(10), ForeignKey('NhanVien.MaNhanVien'))  # nhân viên ghi nhận thu tiền mặt (null: VNPay hoặc hóa đơn cũ)
 
     datlich = relationship("DatLichKham")
 

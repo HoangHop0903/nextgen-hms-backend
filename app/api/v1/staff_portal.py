@@ -566,6 +566,7 @@ def chi_tiet_hoa_don_quay(ma_hoa_don: str, db: Session = Depends(get_db), tk: Ta
     return {**chi_tiet_hoa_don(db, h), "MaBenhNhan": bn.MaBenhNhan, "TenBenhNhan": bn.HoTen, "SDT": bn.SDT, "TrangThaiLich": dl.TrangThai,
             "NgaySinh": bn.NgaySinh, "GioiTinh": bn.GioiTinh, "KhungGio": _hhmm(dl.KhungGio), "NgayKham": lich[0] if lich else None,
             "TenPhong": lich[1] if lich else None, "ChuyenKhoa": lich[2] if lich else None, "LyDoKham": dl.LyDoKham,
+            "MaNhanVienThu": h.MaNhanVienThu, "TenNhanVienThu": db.query(NhanVien.HoTen).filter(NhanVien.MaNhanVien == h.MaNhanVienThu).scalar() if h.MaNhanVienThu else None,
             "DaHoanTien": h.MaHoaDon in _da_hoan_tien(db, [h])}
 
 
@@ -584,6 +585,7 @@ def thu_tien_mat(ma_hoa_don: str, db: Session = Depends(get_db), staff: NhanVien
         raise HTTPException(status_code=409, detail="Lịch hẹn đã hủy, không thu tiền")
     hd.TrangThai = "Đã thanh toán"
     hd.PhuongThucThanhToan = "TienMat"
+    hd.MaNhanVienThu = staff.MaNhanVien   # ghi nhận người thu để in biên lai và đối chiếu
     hd.NgayThanhToan = max(bay_gio_vn(), hd.NgayLap)
     db.commit()
     return {"message": "Đã ghi nhận thanh toán tiền mặt", "MaHoaDon": hd.MaHoaDon, "TongTien": float(hd.TongTien)}

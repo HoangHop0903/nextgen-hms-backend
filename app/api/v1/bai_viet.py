@@ -10,6 +10,7 @@ from fastapi import Response, APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import or_
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
@@ -139,6 +140,16 @@ def ds_chuyen_khoa_cong_khai(response: Response, db: Session = Depends(get_db)):
     return {"items": [{"ma": c.MaChuyenKhoa, "ten": c.TenChuyenKhoa, "moTa": c.MoTa} for c in ds]}
 
 
+@cong_khai.get("/so-lieu")
+def so_lieu_cong_khai(response: Response, db: Session = Depends(get_db)):
+    """Số liệu hiện ở trang chủ (đếm thật): chuyên khoa đang hoạt động và bác sĩ đang hoạt động thuộc chuyên khoa đang hoạt động."""
+    response.headers["Cache-Control"] = CACHE_CONG_KHAI
+    khoa = db.query(func.count(ChuyenKhoa.MaChuyenKhoa)).filter(ChuyenKhoa.TrangThai.is_(True)).scalar() or 0
+    bs = (db.query(func.count(BacSi.MaBacSi)).join(ChuyenKhoa, BacSi.MaChuyenKhoa == ChuyenKhoa.MaChuyenKhoa)
+          .filter(BacSi.TrangThai.is_(True), ChuyenKhoa.TrangThai.is_(True)).scalar() or 0)
+    return {"SoChuyenKhoa": khoa, "SoBacSi": bs}
+
+
 @cong_khai.get("/bac-si")
 def ds_bac_si_cong_khai(response: Response, limit: int = Query(12, ge=1, le=100), db: Session = Depends(get_db)):
     response.headers["Cache-Control"] = CACHE_CONG_KHAI
@@ -146,6 +157,20 @@ def ds_bac_si_cong_khai(response: Response, limit: int = Query(12, ge=1, le=100)
     ds = (db.query(BacSi, ChuyenKhoa).join(ChuyenKhoa, BacSi.MaChuyenKhoa == ChuyenKhoa.MaChuyenKhoa)
           .filter(BacSi.TrangThai.is_(True), ChuyenKhoa.TrangThai.is_(True)).order_by(BacSi.HoTen).limit(limit).all())
     return {"items": [{"ma": b.MaBacSi, "hoTen": b.HoTen, "hocVi": b.HocVi, "chuyenKhoa": c.TenChuyenKhoa, "anh": b.AnhDaiDien} for b, c in ds]}
+
+
+@cong_khai.get("/bac-si/{ma}")
+def chi_tiet_bac_si_cong_khai(ma: str, response: Response, db: Session = Depends(get_db)):
+    """Hồ sơ giới thiệu cho popup trang chủ. Chỉ bác sĩ đang hoạt động thuộc chuyên khoa đang hoạt động; không trả số điện thoại, email."""
+    response.headers["Cache-Control"] = CACHE_CONG_KHAI
+    r = (db.query(BacSi, ChuyenKhoa).join(ChuyenKhoa, BacSi.MaChuyenKhoa == ChuyenKhoa.MaChuyenKhoa)
+         .filter(BacSi.MaBacSi == ma, BacSi.TrangThai.is_(True), ChuyenKhoa.TrangThai.is_(True)).first())
+    if not r:
+        raise HTTPException(status_code=404, detail="Không tìm thấy bác sĩ")
+    b, c = r
+    return {"ma": b.MaBacSi, "hoTen": b.HoTen, "hocVi": b.HocVi, "chuyenKhoa": c.TenChuyenKhoa, "anh": b.AnhDaiDien,
+            "kinhNghiemNam": b.KinhNghiemNam, "gioiThieu": b.GioiThieu, "chuyenMon": b.ChuyenMon,
+            "thanhTich": [d.strip() for d in (b.ThanhTich or "").splitlines() if d.strip()]}
 
 
 # ================================================================ QUẢN TRỊ (ADMIN)
