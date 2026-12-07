@@ -710,13 +710,13 @@ def chi_tiet_hoa_don(db: Session, hd: HoaDon) -> dict:
     """Hóa đơn kèm các dòng chi tiết (dùng chung cho bệnh nhân và nhân viên)."""
     ten_bs = (db.query(BacSi.HoTen).join(LichLamViec, LichLamViec.MaBacSi == BacSi.MaBacSi)
               .join(DatLichKham, DatLichKham.MaLichLamViec == LichLamViec.MaLichLamViec).filter(DatLichKham.MaDatLich == hd.MaDatLich).scalar())
-    ct = (db.query(ChiTietHoaDon, BangGiaKham.TenDichVu, Thuoc.TenThuoc)
+    ct = (db.query(ChiTietHoaDon, BangGiaKham.TenDichVu, Thuoc.TenThuoc, Thuoc.DonViTinh)
           .outerjoin(BangGiaKham, BangGiaKham.MaBangGia == ChiTietHoaDon.MaBangGia)
           .outerjoin(ChiTietDonThuoc, ChiTietDonThuoc.MaCTDT == ChiTietHoaDon.MaCTDT)
           .outerjoin(Thuoc, Thuoc.MaThuoc == ChiTietDonThuoc.MaThuoc)
           .filter(ChiTietHoaDon.MaHoaDon == hd.MaHoaDon).order_by(ChiTietHoaDon.MaCTHD).all())
-    dong = [{"Ten": ten_dv or ten_thuoc, "Loai": "Khám" if c.MaBangGia else "Thuốc", "SoLuong": c.SoLuong,
-             "DonGia": float(c.DonGia), "ThanhTien": float(c.DonGia * c.SoLuong)} for c, ten_dv, ten_thuoc in ct]
+    dong = [{"Ten": ten_dv or ten_thuoc, "Loai": "Khám" if c.MaBangGia else "Thuốc", "SoLuong": c.SoLuong, "DonViTinh": dvt if not c.MaBangGia else "Lượt",
+             "DonGia": float(c.DonGia), "ThanhTien": float(c.DonGia * c.SoLuong)} for c, ten_dv, ten_thuoc, dvt in ct]
     return {**_dong_hoa_don(hd, ten_bs, len(dong)), "ChiTiet": dong}
 
 

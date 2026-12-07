@@ -559,7 +559,13 @@ def chi_tiet_hoa_don_quay(ma_hoa_don: str, db: Session = Depends(get_db), tk: Ta
     if not row:
         raise HTTPException(status_code=404, detail="Không tìm thấy hóa đơn")
     h, dl, bn, _ = row
+    lich = (db.query(LichPhongKham.NgayKham, PhongKham.TenPhong, ChuyenKhoa.TenChuyenKhoa).select_from(DatLichKham)
+            .join(LichLamViec, LichLamViec.MaLichLamViec == DatLichKham.MaLichLamViec).join(LichPhongKham, LichPhongKham.MaLichPhong == LichLamViec.MaLichPhong)
+            .join(PhongKham, PhongKham.MaPhong == LichPhongKham.MaPhong).join(ChuyenKhoa, ChuyenKhoa.MaChuyenKhoa == PhongKham.MaChuyenKhoa)
+            .filter(DatLichKham.MaDatLich == dl.MaDatLich).first())
     return {**chi_tiet_hoa_don(db, h), "MaBenhNhan": bn.MaBenhNhan, "TenBenhNhan": bn.HoTen, "SDT": bn.SDT, "TrangThaiLich": dl.TrangThai,
+            "NgaySinh": bn.NgaySinh, "GioiTinh": bn.GioiTinh, "KhungGio": _hhmm(dl.KhungGio), "NgayKham": lich[0] if lich else None,
+            "TenPhong": lich[1] if lich else None, "ChuyenKhoa": lich[2] if lich else None, "LyDoKham": dl.LyDoKham,
             "DaHoanTien": h.MaHoaDon in _da_hoan_tien(db, [h])}
 
 
