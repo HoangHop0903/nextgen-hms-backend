@@ -6,7 +6,7 @@ import secrets
 import unicodedata
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import Response, APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import or_
 from sqlalchemy.exc import IntegrityError
@@ -102,12 +102,15 @@ def _bai_day_du(b: BaiViet) -> dict:
 
 
 # ================================================================ CÔNG KHAI
+# Dữ liệu công khai cho trang chủ: bộ đệm của CDN 60 giây (đổi bài viết/bác sĩ hiện sau tối đa ~1 phút), tránh mở kết nối CSDL ở xa cho mỗi lượt xem.
+CACHE_CONG_KHAI = "public, max-age=30, s-maxage=60, stale-while-revalidate=300"
 def _bai_da_dang(db: Session):
     return db.query(BaiViet).filter(BaiViet.TrangThai == DA_DANG, BaiViet.NgayDang <= _bay_gio())
 
 
 @cong_khai.get("/bai-viet")
-def ds_bai_viet_cong_khai(limit: int = Query(6, ge=1, le=50), noi_bat: Optional[bool] = None, db: Session = Depends(get_db)):
+def ds_bai_viet_cong_khai(response: Response, limit: int = Query(6, ge=1, le=50), noi_bat: Optional[bool] = None, db: Session = Depends(get_db)):
+    response.headers["Cache-Control"] = CACHE_CONG_KHAI
     q = _bai_da_dang(db)
     if noi_bat is True:
         q = q.filter(BaiViet.ThuTuNoiBat.isnot(None)).order_by(BaiViet.ThuTuNoiBat.asc())
@@ -119,7 +122,8 @@ def ds_bai_viet_cong_khai(limit: int = Query(6, ge=1, le=50), noi_bat: Optional[
 
 
 @cong_khai.get("/bai-viet/{slug}")
-def chi_tiet_bai_viet_cong_khai(slug: str, db: Session = Depends(get_db)):
+def chi_tiet_bai_viet_cong_khai(slug: str, response: Response, db: Session = Depends(get_db)):
+    response.headers["Cache-Control"] = CACHE_CONG_KHAI
     b = _bai_da_dang(db).filter(BaiViet.Slug == slug).first()
     if not b:
         raise HTTPException(status_code=404, detail="Không tìm thấy bài viết")
@@ -129,13 +133,15 @@ def chi_tiet_bai_viet_cong_khai(slug: str, db: Session = Depends(get_db)):
 
 
 @cong_khai.get("/chuyen-khoa")
-def ds_chuyen_khoa_cong_khai(db: Session = Depends(get_db)):
+def ds_chuyen_khoa_cong_khai(response: Response, db: Session = Depends(get_db)):
+    response.headers["Cache-Control"] = CACHE_CONG_KHAI
     ds = db.query(ChuyenKhoa).filter(ChuyenKhoa.TrangThai.is_(True)).order_by(ChuyenKhoa.TenChuyenKhoa).all()
     return {"items": [{"ma": c.MaChuyenKhoa, "ten": c.TenChuyenKhoa, "moTa": c.MoTa} for c in ds]}
 
 
 @cong_khai.get("/bac-si")
-def ds_bac_si_cong_khai(limit: int = Query(12, ge=1, le=100), db: Session = Depends(get_db)):
+def ds_bac_si_cong_khai(response: Response, limit: int = Query(12, ge=1, le=100), db: Session = Depends(get_db)):
+    response.headers["Cache-Control"] = CACHE_CONG_KHAI
     """Chỉ trả thông tin công khai: tên, học vị, chuyên khoa, ảnh. Không trả số điện thoại, email."""
     ds = (db.query(BacSi, ChuyenKhoa).join(ChuyenKhoa, BacSi.MaChuyenKhoa == ChuyenKhoa.MaChuyenKhoa)
           .filter(BacSi.TrangThai.is_(True), ChuyenKhoa.TrangThai.is_(True)).order_by(BacSi.HoTen).limit(limit).all())

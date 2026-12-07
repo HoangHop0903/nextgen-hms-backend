@@ -89,7 +89,7 @@ def xoa_anh(khoa: str, db: Session = Depends(get_db)):
 
 @cong_khai.get("/trang-web")
 def trang_web_cong_khai(response: Response, db: Session = Depends(get_db)):
-    response.headers["Cache-Control"] = "public, max-age=60"
+    response.headers["Cache-Control"] = "public, max-age=30, s-maxage=60, stale-while-revalidate=300"
     return _cau_hinh(db)
 
 
@@ -100,5 +100,5 @@ def xem_anh(khoa: str, db: Session = Depends(get_db)):
     if not anh:
         raise HTTPException(status_code=404, detail="Không có ảnh")
     return Response(content=bytes(anh.DuLieu), media_type=anh.KieuMime,
-                    headers={"Cache-Control": "public, max-age=3600", "X-Content-Type-Options": "nosniff", "Content-Disposition": "inline",
+                    headers={"Cache-Control": "public, max-age=3600, s-maxage=3600", "X-Content-Type-Options": "nosniff", "Content-Disposition": "inline",
                              "Content-Security-Policy": "default-src 'none'; sandbox"})
