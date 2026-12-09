@@ -214,6 +214,10 @@ class PhieuKham(Base):
     ChanDoan = Column(String(255))
     KetLuan = Column(String(255))
     GhiChu = Column(String(255))
+    MaICD = Column(String(10), ForeignKey('ICD10.MaICD'))   # chẩn đoán xác định theo ICD-10
+    HuongXuTri = Column(String(500))
+    LoiDan = Column(String(1000))
+    NgayTaiKham = Column(Date)
 
     tiepnhan = relationship("PhieuTiepNhan")
 
@@ -287,12 +291,13 @@ class HoaDon(Base):
 
 
 class ChiTietHoaDon(Base):
-    """Một dòng là phí khám (MaBangGia) hoặc một thuốc (MaCTDT), đúng một trong hai. DonGia chụp tại thời điểm lập."""
+    """Một dòng là phí khám (MaBangGia), một thuốc (MaCTDT) hoặc một dịch vụ cận lâm sàng (MaCTCD), đúng một trong ba. DonGia chụp tại thời điểm lập."""
     __tablename__ = 'ChiTietHoaDon'
     MaCTHD = Column(String(10), primary_key=True)
     MaHoaDon = Column(String(10), ForeignKey('HoaDon.MaHoaDon'), nullable=False)
     MaBangGia = Column(String(10), ForeignKey('BangGiaKham.MaBangGia'))
     MaCTDT = Column(String(10), ForeignKey('ChiTietDonThuoc.MaCTDT'), unique=True)
+    MaCTCD = Column(String(10), ForeignKey('ChiTietChiDinhCLS.MaCTCD'), unique=True)   # dòng cận lâm sàng
     SoLuong = Column(Integer, nullable=False, server_default=text('1'))
     DonGia = Column(Numeric(18, 2), nullable=False)
 
@@ -376,3 +381,71 @@ class PhieuKhamMoRong(Base):
     MauKham = Column(String(10), nullable=False)
     DuLieu = Column(JSONB, nullable=False)
     NgayLap = Column(DateTime, nullable=False, server_default=text('now()'))
+
+
+# ====================================================================== Phiếu khám chi tiết và cận lâm sàng (sql/21)
+class ICD10(Base):
+    __tablename__ = 'ICD10'
+    MaICD = Column(String(10), primary_key=True)
+    TenBenh = Column(String(200), nullable=False)
+    Nhom = Column(String(60))
+
+
+class KhamLamSang(Base):
+    """Khám lâm sàng gắn với PHIẾU TIẾP NHẬN (phiếu khám chỉ được tạo lúc hoàn tất), bác sĩ lưu dần và tiếp tục sau khi chờ kết quả."""
+    __tablename__ = 'KhamLamSang'
+    MaPhieuTiepNhan = Column(String(10), ForeignKey('PhieuTiepNhan.MaPhieuTiepNhan'), primary_key=True)
+    BenhSu = Column(String(2000))
+    TienSuBanThan = Column(String(1000))
+    TienSuGiaDinh = Column(String(1000))
+    Mach = Column(SmallInteger)
+    HuyetApTamThu = Column(SmallInteger)
+    HuyetApTamTruong = Column(SmallInteger)
+    NhietDo = Column(Numeric(3, 1))
+    NhipTho = Column(SmallInteger)
+    SpO2 = Column(SmallInteger)
+    CanNang = Column(Numeric(5, 1))
+    ChieuCao = Column(Numeric(5, 1))
+    KhamToanThan = Column(String(1500))
+    KhamBoPhan = Column(String(2000))
+    ChanDoanSoBo = Column(String(500))
+    MaTaiKhoanCapNhat = Column(String(10), ForeignKey('TaiKhoan.MaTaiKhoan'))
+    NgayCapNhat = Column(DateTime, nullable=False, server_default=text('now()'))
+
+
+class DichVuCanLamSang(Base):
+    __tablename__ = 'DichVuCanLamSang'
+    MaDichVuCLS = Column(String(10), primary_key=True)
+    TenDichVu = Column(String(150), nullable=False, unique=True)
+    Nhom = Column(String(10), nullable=False)          # XetNghiem | HinhAnh | ThamDo
+    DonGia = Column(Numeric(18, 2), nullable=False)
+    MoTa = Column(String(300))
+    TrangThai = Column(Boolean, nullable=False, server_default=text('true'))
+
+
+class PhieuChiDinhCLS(Base):
+    """Một đợt chỉ định cận lâm sàng của một ca; mỗi đợt có một hóa đơn loại 'CLS'."""
+    __tablename__ = 'PhieuChiDinhCLS'
+    MaChiDinh = Column(String(10), primary_key=True)
+    MaPhieuTiepNhan = Column(String(10), ForeignKey('PhieuTiepNhan.MaPhieuTiepNhan'), nullable=False)
+    MaBacSi = Column(String(10), ForeignKey('BacSi.MaBacSi'), nullable=False)
+    NgayChiDinh = Column(DateTime, nullable=False, server_default=text('now()'))
+    GhiChuLamSang = Column(String(500))
+    MaHoaDon = Column(String(10), ForeignKey('HoaDon.MaHoaDon'), unique=True)
+
+
+class ChiTietChiDinhCLS(Base):
+    __tablename__ = 'ChiTietChiDinhCLS'
+    MaCTCD = Column(String(10), primary_key=True)
+    MaChiDinh = Column(String(10), ForeignKey('PhieuChiDinhCLS.MaChiDinh'), nullable=False)
+    MaDichVuCLS = Column(String(10), ForeignKey('DichVuCanLamSang.MaDichVuCLS'), nullable=False)
+    DonGia = Column(Numeric(18, 2), nullable=False)
+    TrangThai = Column(String(12), nullable=False, server_default='ChoThucHien')   # ChoThucHien | CoKetQua | DaHuy
+    KetQua = Column(String(2000))
+    BatThuong = Column(Boolean)
+    MaTaiKhoanNhap = Column(String(10), ForeignKey('TaiKhoan.MaTaiKhoan'))
+    NgayCoKetQua = Column(DateTime)
+    LyDoHuy = Column(String(200))
+    NgayHuy = Column(DateTime)
+    HoanTienLuc = Column(DateTime)
+    MaNhanVienHoan = Column(String(10), ForeignKey('NhanVien.MaNhanVien'))

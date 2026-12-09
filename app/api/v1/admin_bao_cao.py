@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 from app.api.v1.staff_portal import _co, _da_hoan_tien, _loc_can_hoan_tien, _mau_tim, _phan_trang
 from app.core.database import get_db
 from app.core.tien_ich import bay_gio_vn
-from app.models.models import (BacSi, BangGiaKham, BenhNhan, ChuyenKhoa, DatLichKham, HoaDon, LichLamViec, LichPhongKham)
+from app.models.models import (BacSi, BangGiaKham, BenhNhan, ChiTietChiDinhCLS, ChuyenKhoa, DatLichKham, HoaDon, LichLamViec, LichPhongKham, PhieuChiDinhCLS)
 
 router = APIRouter()
 
@@ -142,10 +142,14 @@ def bao_cao_tong_quan(tuNgay: Optional[datetime.date] = None, denNgay: Optional[
     # --- tiền còn phải hoàn: tính đến thời điểm hiện tại, không phụ thuộc khoảng ngày
     can_hoan = _loc_phu(_hoa_don_goc(db, func.sum(HoaDon.TongTien), func.count(HoaDon.MaHoaDon)).filter(_loc_can_hoan_tien()), maChuyenKhoa, maBacSi)
     tong_hoan, so_hoan = can_hoan.one()
+    # dòng cận lâm sàng đã hủy mà hóa đơn đã thu và chưa ghi nhận hoàn tiền (hoàn theo từng dòng, không theo cả hóa đơn)
+    cls_hoan = _loc_phu(_hoa_don_goc(db, func.coalesce(func.sum(ChiTietChiDinhCLS.DonGia), 0), func.count(ChiTietChiDinhCLS.MaCTCD))
+                        .join(PhieuChiDinhCLS, PhieuChiDinhCLS.MaHoaDon == HoaDon.MaHoaDon).join(ChiTietChiDinhCLS, ChiTietChiDinhCLS.MaChiDinh == PhieuChiDinhCLS.MaChiDinh)
+                        .filter(ChiTietChiDinhCLS.TrangThai == "DaHuy", HoaDon.TrangThai == DA_TT, ChiTietChiDinhCLS.HoanTienLuc.is_(None)), maChuyenKhoa, maBacSi).one()
     return {"TuNgay": tu, "DenNgay": den, "Nhom": nhom,
-            "TongQuan": {"DoanhThuGop": doanh_thu_gop, "DoanhThuKham": theo_loai.get("Khám", (0.0, 0))[0], "DoanhThuThuoc": theo_loai.get("Thuốc", (0.0, 0))[0],
+            "TongQuan": {"DoanhThuGop": doanh_thu_gop, "DoanhThuKham": theo_loai.get("Khám", (0.0, 0))[0], "DoanhThuThuoc": theo_loai.get("Thuốc", (0.0, 0))[0], "DoanhThuCLS": theo_loai.get("CLS", (0.0, 0))[0],
                          "SoHoaDonDaThu": so_hoa_don, "LuotDat": luot_tong, "LuotHoanThanh": luot_hoan_thanh, "LuotHuy": luot_huy,
-                         "TienCanHoan": _tien(tong_hoan), "SoHoaDonCanHoan": so_hoan or 0},
+                         "TienCanHoan": _tien(tong_hoan), "SoHoaDonCanHoan": so_hoan or 0, "TienCLSCanHoan": _tien(cls_hoan[0]), "SoDongCLSCanHoan": cls_hoan[1] or 0},
             "ChuoiThoiGian": [{"Ky": k, "DoanhThu": _tien(t), "SoHoaDon": n} for k, t, n in ky],
             "TheoChuyenKhoa": theo_ck, "TheoBacSi": theo_bs,
             "GhiChu": "DoanhThuGop chưa trừ tiền đã hoàn (hoàn tiền chỉ ghi nhận trong hệ thống). TienCanHoan là số còn phải hoàn tính đến hiện tại (không phụ thuộc khoảng ngày, nhưng theo bộ lọc chuyên khoa/bác sĩ nếu có)."}

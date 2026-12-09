@@ -21,9 +21,10 @@ from app.core.ho_so import chi_tiet_benh_nhan, lich_su_kham
 from app.core.security import get_password_hash
 from app.core.tien_ich import bay_gio_vn, tao_ma
 from app.core.xac_thuc import tai_khoan_tu_token
-from app.models.models import (BacSi, BangGiaKham, BenhNhan, BenhNhanNguoiNha, CaKham, ChiTietHoaDon, ChuyenKhoa, DatLichKham,
+from app.models.models import (BacSi, BangGiaKham, BenhNhan, BenhNhanNguoiNha, CaKham, ChiTietChiDinhCLS, ChiTietHoaDon, ChuyenKhoa, DatLichKham, DichVuCanLamSang,
                                HoaDon, HoSoBenhAn, LichLamViec, LichPhongKham, LichSuDatLich, NguoiNha, PhanHoiHoTro, PhieuTiepNhan,
                                PhongKham, TaiKhoan, Thuoc, ChiTietDonThuoc, YeuCauHoTro)
+from app.models.tri_lieu import BuoiTap
 from app.schemas.schemas import CCCD as KieuCCCD, GIOI_TINH, SDT as KieuSDT
 from app.utils.vnpay import vnpay
 
@@ -416,7 +417,7 @@ def get_medical_records(patient: BenhNhan = Depends(get_current_patient), db: Se
     ct = chi_tiet_benh_nhan(db, patient)
     hs = ct["HoSoBenhAn"]
     return {"HoSo": hs, "TienSuBenh": hs["TienSuBenh"], "TienSuDiUng": patient.TienSuDiUng or "", "GhiChu": hs["GhiChu"],
-            "PhieuKham": [{k: p[k] for k in ("MaPhieuKham", "NgayKham", "TrieuChung", "ChanDoan", "KetLuan")} | {"TenBacSi": p["BacSiKham"]} for p in ct["LichSuKham"]]}
+            "PhieuKham": [{k: p[k] for k in ("MaPhieuKham", "NgayKham", "TrieuChung", "ChanDoan", "KetLuan", "MaICD", "HuongXuTri", "LoiDan", "NgayTaiKham")} | {"TenBacSi": p["BacSiKham"]} for p in ct["LichSuKham"]]}
 
 
 @router.get("/prescriptions")
@@ -546,7 +547,9 @@ def delete_family(ma_nguoi_nha: str, patient: BenhNhan = Depends(get_current_pat
     nn, lien_ket = cu
     db.delete(lien_ket)
     db.flush()
-    if not db.query(BenhNhanNguoiNha).filter(BenhNhanNguoiNha.MaNguoiNha == nn.MaNguoiNha).count():
+    con_lien_ket = db.query(BenhNhanNguoiNha).filter(BenhNhanNguoiNha.MaNguoiNha == nn.MaNguoiNha).count()
+    da_tap = db.query(BuoiTap).filter(BuoiTap.MaNguoiNha == nn.MaNguoiNha).count()   # còn buổi tập ghi tên người nhà này: giữ bản ghi, chỉ gỡ liên kết
+    if not con_lien_ket and not da_tap:
         db.delete(nn)
     try:
         db.commit()
@@ -710,13 +713,16 @@ def chi_tiet_hoa_don(db: Session, hd: HoaDon) -> dict:
     """Hóa đơn kèm các dòng chi tiết (dùng chung cho bệnh nhân và nhân viên)."""
     ten_bs = (db.query(BacSi.HoTen).join(LichLamViec, LichLamViec.MaBacSi == BacSi.MaBacSi)
               .join(DatLichKham, DatLichKham.MaLichLamViec == LichLamViec.MaLichLamViec).filter(DatLichKham.MaDatLich == hd.MaDatLich).scalar())
-    ct = (db.query(ChiTietHoaDon, BangGiaKham.TenDichVu, Thuoc.TenThuoc, Thuoc.DonViTinh)
+    ct = (db.query(ChiTietHoaDon, BangGiaKham.TenDichVu, Thuoc.TenThuoc, Thuoc.DonViTinh, DichVuCanLamSang.TenDichVu)
           .outerjoin(BangGiaKham, BangGiaKham.MaBangGia == ChiTietHoaDon.MaBangGia)
           .outerjoin(ChiTietDonThuoc, ChiTietDonThuoc.MaCTDT == ChiTietHoaDon.MaCTDT)
           .outerjoin(Thuoc, Thuoc.MaThuoc == ChiTietDonThuoc.MaThuoc)
+          .outerjoin(ChiTietChiDinhCLS, ChiTietChiDinhCLS.MaCTCD == ChiTietHoaDon.MaCTCD)
+          .outerjoin(DichVuCanLamSang, DichVuCanLamSang.MaDichVuCLS == ChiTietChiDinhCLS.MaDichVuCLS)
           .filter(ChiTietHoaDon.MaHoaDon == hd.MaHoaDon).order_by(ChiTietHoaDon.MaCTHD).all())
-    dong = [{"Ten": ten_dv or ten_thuoc, "Loai": "Khám" if c.MaBangGia else "Thuốc", "SoLuong": c.SoLuong, "DonViTinh": dvt if not c.MaBangGia else "Lượt",
-             "DonGia": float(c.DonGia), "ThanhTien": float(c.DonGia * c.SoLuong)} for c, ten_dv, ten_thuoc, dvt in ct]
+    dong = [{"Ten": ten_dv or ten_thuoc or ten_cls, "Loai": "Khám" if c.MaBangGia else ("Cận lâm sàng" if c.MaCTCD else "Thuốc"), "SoLuong": c.SoLuong,
+             "DonViTinh": "Lượt" if c.MaBangGia else ("Lần" if c.MaCTCD else dvt),
+             "DonGia": float(c.DonGia), "ThanhTien": float(c.DonGia * c.SoLuong)} for c, ten_dv, ten_thuoc, dvt, ten_cls in ct]
     return {**_dong_hoa_don(hd, ten_bs, len(dong)), "ChiTiet": dong}
 
 
@@ -741,6 +747,8 @@ def create_payment_url(req: PaymentReq, request: Request, patient: BenhNhan = De
         raise HTTPException(status_code=404, detail="Không tìm thấy hoá đơn")
     if hd.TrangThai == DA_TT:
         raise HTTPException(status_code=400, detail="Hoá đơn đã được thanh toán")
+    if hd.LoaiHoaDon == "CLS":   # hóa đơn cận lâm sàng có thể đổi số tiền/bị xóa khi bác sĩ hủy chỉ định; thu tại quầy để không có liên kết VNPay "treo" thu sai số
+        raise HTTPException(status_code=400, detail="Hóa đơn cận lâm sàng thanh toán tại quầy (tiền mặt). Hãy đến quầy thu ngân.")
     if Decimal(hd.TongTien) <= 0:
         raise HTTPException(status_code=400, detail="Hoá đơn không có số tiền cần thanh toán")
     dl = db.query(DatLichKham).filter(DatLichKham.MaDatLich == hd.MaDatLich).first()

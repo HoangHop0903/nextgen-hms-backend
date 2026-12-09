@@ -1,6 +1,7 @@
 """Mô hình nhóm bảng phục hồi chức năng tại nhà (8 bảng, ERD v3). Nguồn sự thật: ThietKeCSDL/sql/04_erd_v3_tri_lieu.sql.
 Mọi CHECK/UNIQUE/trigger (RB-48..RB-56) nằm ở CSDL; mô hình chỉ khai báo cột và khóa."""
 from sqlalchemy import Boolean, Column, Date, DateTime, ForeignKey, Numeric, SmallInteger, String, text
+from sqlalchemy.dialects.postgresql import JSONB
 
 from app.core.database import Base
 
@@ -81,6 +82,24 @@ class BuoiTap(Base):
     DungSom = Column(Boolean, nullable=False, server_default=text('false'))
     LyDoDung = Column(String(200))
     GhiChu = Column(String(500))
+    NguoiTap = Column(String(10), nullable=False, server_default='BanThan')       # BanThan | NguoiNha | Khac
+    MaNguoiNha = Column(String(10), ForeignKey('NguoiNha.MaNguoiNha'))
+    TenNguoiKhac = Column(String(100))
+    ChiSoCoThe = Column(JSONB)                                                     # tỷ lệ cơ thể đo trong buổi (không có ảnh)
+    CanhBaoNguoiTap = Column(Boolean, nullable=False, server_default=text('false'))
+    DoLechCoThe = Column(Numeric(5, 3))
+    VoHieu = Column(Boolean, nullable=False, server_default=text('false'))
+    LyDoXuLy = Column(String(200))
+    MaBacSiXuLy = Column(String(10), ForeignKey('BacSi.MaBacSi'))
+    NgayXuLy = Column(DateTime)
+
+
+class MauCoThe(Base):
+    __tablename__ = 'MauCoThe'
+    MaBenhNhan = Column(String(10), ForeignKey('BenhNhan.MaBenhNhan'), primary_key=True)
+    Truoc = Column(JSONB)
+    Nghieng = Column(JSONB)
+    NgayCapNhat = Column(DateTime, nullable=False, server_default=text('now()'))
 
 
 class KetQuaBaiTap(Base):

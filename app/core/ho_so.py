@@ -31,7 +31,8 @@ def lich_su_kham(db: Session, ma_benh_nhan: str, ma_bac_si: str = None) -> list:
         d = don.get(pk.MaPhieuKham)
         thuoc = chi_tiet.get(d.MaDonThuoc, []) if d else []
         ket_qua.append({"_ma_bac_si": bs.MaBacSi, "MaPhieuKham": pk.MaPhieuKham, "NgayKham": pk.NgayKham, "TrieuChung": pk.TrieuChung,
-                        "ChanDoan": pk.ChanDoan, "KetLuan": pk.KetLuan, "BacSiKham": bs.HoTen, "TenBacSi": bs.HoTen,
+                        "ChanDoan": pk.ChanDoan, "KetLuan": pk.KetLuan, "MaICD": pk.MaICD, "HuongXuTri": pk.HuongXuTri, "LoiDan": pk.LoiDan, "NgayTaiKham": pk.NgayTaiKham,
+                        "BacSiKham": bs.HoTen, "TenBacSi": bs.HoTen,
                         "DonThuoc": [{k: v for k, v in t.items() if k != "DonViTinh"} for t in thuoc],
                         "_don": ({"MaDonThuoc": d.MaDonThuoc, "MaPhieuKham": pk.MaPhieuKham, "MaDatLich": ma_dl, "NgayKe": d.NgayKe, "GhiChu": d.GhiChu, "ChiTiet": thuoc} if d else None)})
     return ket_qua

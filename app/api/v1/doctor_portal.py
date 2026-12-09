@@ -13,17 +13,19 @@ from typing import Dict, List, Optional, Union
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.security import OAuth2PasswordBearer
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from sqlalchemy import func, or_
+from sqlalchemy import case, func, or_
 from sqlalchemy.orm import Session
 
 from app.api.v1.staff_portal import _co, _mau_tim, _phan_trang
 from app.core.dat_lich import khoa_lich_phong
 from app.core.database import get_db
 from app.core.ho_so import chi_tiet_benh_nhan, lich_su_kham
+from app.core.cls import cls_cua_ca
+from app.core.kham_lam_sang import KhamLamSangReq, dong_kham_lam_sang, luu_kham_lam_sang
 from app.core.tien_ich import bay_gio_vn, tao_ma
 from app.core.xac_thuc import tai_khoan_tu_token
-from app.models.models import (BacSi, BenhNhan, CaKham, ChiTietDonThuoc, ChiTietHoaDon, ChuyenKhoa, DatLichKham, DonThuoc, HoaDon,
-                               HoSoBenhAn, LichLamViec, LichPhongKham, PhieuKham, PhieuKhamMoRong, PhieuTiepNhan, PhongKham, Thuoc)
+from app.models.models import (BacSi, BenhNhan, CaKham, ChiTietChiDinhCLS, ChiTietDonThuoc, ChiTietHoaDon, ChuyenKhoa, DatLichKham, DonThuoc, HoaDon,
+                               HoSoBenhAn, ICD10, KhamLamSang, PhieuChiDinhCLS, LichLamViec, LichPhongKham, PhieuKham, PhieuKhamMoRong, PhieuTiepNhan, PhongKham, Thuoc)
 
 router = APIRouter()
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login")
@@ -32,6 +34,8 @@ DA_TIEP_NHAN = "Đã tiếp nhận"
 # Lượt đặt đã được duyệt: chỉ những lượt này mới cho bác sĩ thấy bệnh nhân (lượt "Chờ xác nhận" hoặc "Đã hủy" thì không)
 TT_LUOT_HOP_LE = ("Đã xác nhận", DA_TIEP_NHAN, "Hoàn thành")
 TT_DANG_CHO_KHAM = ("Chờ khám", "Đang khám")
+TT_CLS_QUA_NGAY = ("Chờ kết quả", "Có kết quả")             # ca chờ kết quả cận lâm sàng có thể kéo qua buổi/ngày, vẫn hợp lệ
+TT_HANG_DOI = TT_DANG_CHO_KHAM + ("Có kết quả",)            # hiện ở hàng đợi chính (Có kết quả: bệnh nhân quay lại, bác sĩ đọc kết quả)
 
 
 def get_current_doctor(token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)) -> BacSi:
@@ -147,8 +151,10 @@ def overview(doctor: BacSi = Depends(get_current_doctor), db: Session = Depends(
           .order_by(CaKham.GioBatDau).all())
     da_dat = _so_da_dat(db, [lp.MaLichPhong for _, lp, _, _, _ in ca])
     cho, dang, xong = theo_tt.get("Chờ khám", 0), theo_tt.get("Đang khám", 0), theo_tt.get("Hoàn thành", 0)
+    cho_kq, co_kq = theo_tt.get("Chờ kết quả", 0), theo_tt.get("Có kết quả", 0)     # ca chờ/đã có kết quả cận lâm sàng
     return {"Ngay": hom_nay,
-            "HomNay": {"ChoKham": cho, "DangKham": dang, "HoanThanh": xong, "ChuaTiepNhan": chua_tiep_nhan, "Tong": cho + dang + xong + chua_tiep_nhan},
+            "HomNay": {"ChoKham": cho, "DangKham": dang, "HoanThanh": xong, "ChuaTiepNhan": chua_tiep_nhan, "ChoKetQua": cho_kq, "CoKetQua": co_kq,
+                       "Tong": cho + dang + xong + chua_tiep_nhan + cho_kq + co_kq},
             "TongLuotTuanNay": tuan, "TuanTu": dau_tuan, "TuanDen": cuoi_tuan,
             "CaTrucHomNay": [_ca_dict(*r, da_dat) for r in ca]}
 
@@ -239,8 +245,8 @@ def get_queue(doctor: BacSi = Depends(get_current_doctor), db: Session = Depends
             .join(PhongKham, PhongKham.MaPhong == LichPhongKham.MaPhong)
             .join(ChuyenKhoa, ChuyenKhoa.MaChuyenKhoa == PhongKham.MaChuyenKhoa)
             .filter(LichLamViec.MaBacSi == doctor.MaBacSi, LichPhongKham.NgayKham == hom_nay,
-                    PhieuTiepNhan.TrangThai.in_(TT_DANG_CHO_KHAM))
-            .order_by(CaKham.GioBatDau, PhieuTiepNhan.SoThuTu).all())
+                    PhieuTiepNhan.TrangThai.in_(TT_HANG_DOI))
+            .order_by(case((PhieuTiepNhan.TrangThai == "Có kết quả", 0), else_=1), CaKham.GioBatDau, PhieuTiepNhan.SoThuTu).all())
     return [{"MaPhieuTiepNhan": tn.MaPhieuTiepNhan, "SoThuTu": tn.SoThuTu, "TrangThai": tn.TrangThai, "MaDatLich": b.MaDatLich,
              "KhungGio": _gio(b.KhungGio), "LyDoKham": b.LyDoKham, "NgayTiepNhan": tn.NgayTiepNhan,
              "MaBenhNhan": bn.MaBenhNhan, "HoTen": bn.HoTen, "Tuoi": _tuoi(bn.NgaySinh, hom_nay), "GioiTinh": bn.GioiTinh, "AnhDaiDien": bn.AnhDaiDien,
@@ -252,14 +258,14 @@ def get_queue(doctor: BacSi = Depends(get_current_doctor), db: Session = Depends
 
 @router.put("/queue/{ma_phieu_tiep_nhan}/start")
 def bat_dau_kham(ma_phieu_tiep_nhan: str, doctor: BacSi = Depends(get_current_doctor), db: Session = Depends(get_db)):
-    """Chuyển phiếu tiếp nhận của chính bác sĩ từ 'Chờ khám' sang 'Đang khám'."""
+    """Chuyển phiếu tiếp nhận của chính bác sĩ từ 'Chờ khám' (hoặc 'Có kết quả': đọc kết quả cận lâm sàng) sang 'Đang khám'."""
     _lay_phieu_tiep_nhan(db, doctor, ma_phieu_tiep_nhan=ma_phieu_tiep_nhan)  # 404 nếu không thuộc về mình
     # cập nhật có điều kiện trong một câu lệnh: hai lần bấm đồng thời chỉ một lần thành công
-    da_doi = (db.query(PhieuTiepNhan).filter(PhieuTiepNhan.MaPhieuTiepNhan == ma_phieu_tiep_nhan, PhieuTiepNhan.TrangThai == "Chờ khám")
+    da_doi = (db.query(PhieuTiepNhan).filter(PhieuTiepNhan.MaPhieuTiepNhan == ma_phieu_tiep_nhan, PhieuTiepNhan.TrangThai.in_(("Chờ khám", "Có kết quả")))
               .update({"TrangThai": "Đang khám"}, synchronize_session=False))
     if not da_doi:
         db.rollback()
-        raise HTTPException(status_code=409, detail="Chỉ bắt đầu khám được khi bệnh nhân đang ở trạng thái 'Chờ khám'")
+        raise HTTPException(status_code=409, detail="Chỉ bắt đầu khám được khi bệnh nhân đang 'Chờ khám' hoặc đã 'Có kết quả' cận lâm sàng")
     db.commit()
     return {"message": "Bắt đầu khám", "MaPhieuTiepNhan": ma_phieu_tiep_nhan, "TrangThai": "Đang khám"}
 
@@ -330,17 +336,18 @@ def _lay_phieu_tiep_nhan(db: Session, doctor: BacSi, ma_phieu_tiep_nhan: str = N
         dk = PhieuTiepNhan.MaPhieuTiepNhan == ma_phieu_tiep_nhan
     else:
         dk = DatLichKham.MaDatLich == ma_dat_lich
-    ma = (db.query(PhieuTiepNhan.MaPhieuTiepNhan, LichLamViec.MaLichPhong, LichPhongKham.NgayKham).select_from(DatLichKham)
+    ma = (db.query(PhieuTiepNhan.MaPhieuTiepNhan, LichLamViec.MaLichPhong, LichPhongKham.NgayKham, PhieuTiepNhan.TrangThai).select_from(DatLichKham)
           .join(LichLamViec, LichLamViec.MaLichLamViec == DatLichKham.MaLichLamViec)
           .join(LichPhongKham, LichPhongKham.MaLichPhong == LichLamViec.MaLichPhong)
           .outerjoin(PhieuTiepNhan, PhieuTiepNhan.MaDatLich == DatLichKham.MaDatLich)
           .filter(LichLamViec.MaBacSi == doctor.MaBacSi, dk).first())
     if not ma:
         raise HTTPException(status_code=404, detail="Lượt khám không tồn tại hoặc không thuộc bác sĩ này")
-    ma_ptn, ma_lp, ngay_kham = ma
+    ma_ptn, ma_lp, ngay_kham, tt_ptn = ma
     if ma_ptn is None:
         return None
-    if ngay_kham != bay_gio_vn().date():
+    qua_ngay_hop_le = tt_ptn in TT_CLS_QUA_NGAY or (tt_ptn == "Đang khám" and db.query(PhieuChiDinhCLS.MaChiDinh).filter(PhieuChiDinhCLS.MaPhieuTiepNhan == ma_ptn).first() is not None)
+    if ngay_kham != bay_gio_vn().date() and not qua_ngay_hop_le:   # ca có cận lâm sàng (chờ kết quả, có kết quả, hoặc đã đọc kết quả) được kéo qua ngày để hoàn tất
         raise HTTPException(status_code=409, detail="Chỉ khám được lượt của hôm nay; liên hệ nhân viên quầy để xử lý lượt các ngày khác")
     khoa_lich_phong(db, ma_lp)
     ptn = db.query(PhieuTiepNhan).filter(PhieuTiepNhan.MaPhieuTiepNhan == ma_ptn).with_for_update().one()
@@ -354,8 +361,14 @@ def _kiem_tra_co_the_kham(db: Session, ptn: Optional[PhieuTiepNhan]) -> DatLichK
         raise HTTPException(status_code=409, detail="Lượt khám chưa được tiếp nhận")
     if db.query(PhieuKham.MaPhieuKham).filter(PhieuKham.MaPhieuTiepNhan == ptn.MaPhieuTiepNhan).first() or ptn.TrangThai == "Hoàn thành":
         raise HTTPException(status_code=409, detail="Lượt khám này đã có phiếu khám")
-    if ptn.TrangThai not in TT_DANG_CHO_KHAM:
+    if ptn.TrangThai == "Chờ kết quả":
+        raise HTTPException(status_code=409, detail="Ca đang chờ kết quả cận lâm sàng; hãy đợi có kết quả (hoặc hủy các chỉ định chưa làm) rồi hoàn tất khám")
+    if ptn.TrangThai not in TT_HANG_DOI:
         raise HTTPException(status_code=409, detail="Lượt khám đã bị hủy hoặc không còn ở trạng thái chờ khám")
+    con_cho = (db.query(func.count(ChiTietChiDinhCLS.MaCTCD)).join(PhieuChiDinhCLS, PhieuChiDinhCLS.MaChiDinh == ChiTietChiDinhCLS.MaChiDinh)
+               .filter(PhieuChiDinhCLS.MaPhieuTiepNhan == ptn.MaPhieuTiepNhan, ChiTietChiDinhCLS.TrangThai == "ChoThucHien").scalar() or 0)
+    if con_cho:
+        raise HTTPException(status_code=409, detail="Còn %d chỉ định cận lâm sàng chưa có kết quả; hãy chờ kết quả hoặc hủy chỉ định chưa làm trước khi hoàn tất khám" % con_cho)
     booking = db.query(DatLichKham).filter(DatLichKham.MaDatLich == ptn.MaDatLich).one()
     if booking.TrangThai != DA_TIEP_NHAN:
         raise HTTPException(status_code=409, detail="Lượt khám chưa được tiếp nhận hoặc đã hoàn thành")
@@ -381,9 +394,11 @@ class ConsultationRequest(BaseModel):
         return self
 
 
-def _tao_phieu_kham(db: Session, ptn: PhieuTiepNhan, bay_gio: datetime.datetime, trieu_chung, chan_doan, ket_luan, ghi_chu) -> PhieuKham:
+def _tao_phieu_kham(db: Session, ptn: PhieuTiepNhan, bay_gio: datetime.datetime, trieu_chung, chan_doan, ket_luan, ghi_chu, them: Optional[dict] = None) -> PhieuKham:
+    them = them or {}
     pk = PhieuKham(MaPhieuKham=tao_ma("PK"), MaPhieuTiepNhan=ptn.MaPhieuTiepNhan, NgayKham=max(bay_gio, ptn.NgayTiepNhan),
-                   TrieuChung=_cat(trieu_chung), ChanDoan=chan_doan, KetLuan=ket_luan, GhiChu=ghi_chu)
+                   TrieuChung=_cat(trieu_chung), ChanDoan=chan_doan, KetLuan=ket_luan, GhiChu=ghi_chu,
+                   MaICD=them.get("MaICD"), HuongXuTri=_cat(them.get("HuongXuTri")), LoiDan=_cat(them.get("LoiDan")), NgayTaiKham=them.get("NgayTaiKham"))
     db.add(pk)
     db.flush()  # trigger CSDL chuyển phiếu tiếp nhận và lượt đặt sang 'Hoàn thành' (RB-42)
     return pk
@@ -505,6 +520,12 @@ class CompleteConsultationRequest(BaseModel):
     GhiChu: Optional[str] = Field(default=None, max_length=255)
     DonThuoc: Optional[PrescriptionInlineReq] = None
     MoRong: Optional[MoRongReq] = None
+    # phiếu khám chi tiết (tùy chọn): chẩn đoán xác định theo ICD-10, hướng xử trí, lời dặn, hẹn tái khám, và khám lâm sàng nếu chưa lưu trước
+    MaICD: Optional[str] = Field(default=None, max_length=10, pattern=r"^[A-Z][0-9]{2}(\.[0-9A-Z]{1,4})?$")
+    HuongXuTri: Optional[str] = Field(default=None, max_length=500)
+    LoiDan: Optional[str] = Field(default=None, max_length=1000)
+    NgayTaiKham: Optional[datetime.date] = None
+    KhamLamSang: Optional[KhamLamSangReq] = None
 
     @model_validator(mode="after")
     def co_chan_doan_hoac_ket_luan(self):
@@ -525,7 +546,17 @@ def hoan_thanh_kham(req: CompleteConsultationRequest, doctor: BacSi = Depends(ge
         mau = doctor.chuyenkhoa.MauKham if doctor.chuyenkhoa else None
         if mau and req.MoRong.MauKham != mau:
             raise HTTPException(status_code=422, detail="Mẫu khám %s không đúng với chuyên khoa của bác sĩ (%s)" % (req.MoRong.MauKham, mau))
-    pk = _tao_phieu_kham(db, ptn, bay_gio, req.TrieuChung, req.ChanDoan, req.KetLuan, _cat(req.GhiChu))
+    if req.MaICD and db.get(ICD10, req.MaICD) is None:
+        raise HTTPException(status_code=422, detail="Mã ICD-10 %s không có trong danh mục" % req.MaICD)
+    if req.NgayTaiKham and req.NgayTaiKham < bay_gio.date():
+        raise HTTPException(status_code=422, detail="Ngày tái khám không được trước hôm nay")
+    if req.KhamLamSang is not None:
+        try:
+            luu_kham_lam_sang(db, ptn.MaPhieuTiepNhan, req.KhamLamSang, doctor.MaTaiKhoan)
+        except ValueError as e:
+            raise HTTPException(status_code=422, detail=str(e))
+    pk = _tao_phieu_kham(db, ptn, bay_gio, req.TrieuChung, req.ChanDoan, req.KetLuan, _cat(req.GhiChu),
+                         {"MaICD": req.MaICD, "HuongXuTri": req.HuongXuTri, "LoiDan": req.LoiDan, "NgayTaiKham": req.NgayTaiKham})
     if req.MoRong and req.MoRong.DuLieu:
         db.add(PhieuKhamMoRong(MaPhieuKham=pk.MaPhieuKham, MauKham=req.MoRong.MauKham, DuLieu=req.MoRong.DuLieu))
         db.flush()
@@ -576,7 +607,11 @@ def chi_tiet_luot_kham(ma_phieu_kham: str, doctor: BacSi = Depends(get_current_d
         dong = [{"TenThuoc": ten, "DonViTinh": dvt, "SoLuong": ct.SoLuong, "LieuDung": ct.LieuDung, "SoNgayDung": ct.SoNgayDung}
                 for ct, ten, dvt in db.query(ChiTietDonThuoc, Thuoc.TenThuoc, Thuoc.DonViTinh).join(Thuoc, Thuoc.MaThuoc == ChiTietDonThuoc.MaThuoc)
                 .filter(ChiTietDonThuoc.MaDonThuoc == dt.MaDonThuoc).order_by(ChiTietDonThuoc.MaCTDT)]
+    icd = db.get(ICD10, pk.MaICD) if pk.MaICD else None
     return {"MaPhieuKham": pk.MaPhieuKham, "NgayKham": ngay, "BenhNhan": {"MaBenhNhan": bn.MaBenhNhan, "HoTen": bn.HoTen, "NgaySinh": bn.NgaySinh, "GioiTinh": bn.GioiTinh, "SDT": bn.SDT},
             "TrieuChung": pk.TrieuChung, "ChanDoan": pk.ChanDoan, "KetLuan": pk.KetLuan, "GhiChu": pk.GhiChu,
+            "MaICD": pk.MaICD, "TenICD": icd.TenBenh if icd else None, "HuongXuTri": pk.HuongXuTri, "LoiDan": pk.LoiDan, "NgayTaiKham": pk.NgayTaiKham,
+            "KhamLamSang": dong_kham_lam_sang(db.get(KhamLamSang, pk.MaPhieuTiepNhan)),
+            "CanLamSang": cls_cua_ca(db, pk.MaPhieuTiepNhan),
             "MoRong": {"MauKham": mr.MauKham, "DuLieu": mr.DuLieu} if mr else None,
             "DonThuoc": {"MaDonThuoc": dt.MaDonThuoc, "NgayKe": dt.NgayKe, "GhiChu": dt.GhiChu, "ChiTiet": dong} if dt else None}

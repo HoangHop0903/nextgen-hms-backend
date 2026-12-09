@@ -8,7 +8,7 @@ RB-57 (tầng API): bệnh nhân chỉ thấy liệu trình/buổi tập của m
 Chỉ lưu SỐ LIỆU (số lần, góc, mức đau). KHÔNG nhận hay lưu hình ảnh/video. Góc mục tiêu là giá trị tham khảo, cần chuyên môn xác nhận.
 Dữ liệu bài tập trả về theo đúng dạng của nguyên mẫu camera (GiaoDien/du-lieu/bai-tap-mau.js) để trang tập dùng trực tiếp."""
 import datetime
-from typing import List, Optional
+from typing import Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -20,10 +20,11 @@ from app.api.v1.doctor_portal import _co_quyen_benh_nhan, get_current_doctor
 from app.api.v1.patient_portal import get_current_patient
 from app.api.v1.staff_portal import _phan_trang
 from app.core.database import get_db
+from app.core.nguoi_tap import danh_gia as danh_gia_nguoi_tap, cap_nhat_mau as cap_nhat_mau_co_the
 from app.core.tien_ich import bay_gio_vn, tao_ma
 from app.core.xac_thuc import lay_tai_khoan_hien_tai
-from app.models.models import BacSi, BenhNhan, TaiKhoan
-from app.models.tri_lieu import (BaiTap, BuoiTap, ChiTietLieuTrinh, DongYGhiNhan, GocMucTieu, KetQuaBaiTap, LieuTrinhPhucHoi, PhaBaiTap)
+from app.models.models import BacSi, BenhNhan, BenhNhanNguoiNha, NguoiNha, TaiKhoan
+from app.models.tri_lieu import (BaiTap, BuoiTap, ChiTietLieuTrinh, DongYGhiNhan, GocMucTieu, KetQuaBaiTap, LieuTrinhPhucHoi, MauCoThe, PhaBaiTap)
 
 chung = APIRouter()
 benh_nhan = APIRouter()
@@ -95,15 +96,19 @@ def _thong_ke_buoi(db: Session, ds_ma_lt) -> dict:
     ds_ma_lt = set(ds_ma_lt)
     if not ds_ma_lt:
         return {}
-    return {ma: {"SoBuoi": n, "SoBuoiHoanTat": xong, "BuoiGanNhat": gan}
-            for ma, n, xong, gan in db.query(BuoiTap.MaLieuTrinh, func.count(BuoiTap.MaBuoiTap), func.count(BuoiTap.ThoiGianKetThuc),
-                                             func.max(BuoiTap.ThoiGianBatDau)).filter(BuoiTap.MaLieuTrinh.in_(ds_ma_lt)).group_by(BuoiTap.MaLieuTrinh)}
+    tinh = and_(BuoiTap.NguoiTap == "BanThan", BuoiTap.VoHieu.is_(False))     # buổi do người khác tập hoặc bị bác sĩ vô hiệu không tính vào tiến độ
+    return {ma: {"SoBuoi": n, "SoBuoiHoanTat": xong, "BuoiGanNhat": gan, "SoBuoiNguoiKhac": khac, "SoBuoiCanhBao": canh}
+            for ma, n, xong, gan, khac, canh in db.query(BuoiTap.MaLieuTrinh, func.count(BuoiTap.MaBuoiTap),
+                                                         func.count(BuoiTap.ThoiGianKetThuc).filter(tinh), func.max(BuoiTap.ThoiGianBatDau),
+                                                         func.count(BuoiTap.MaBuoiTap).filter(BuoiTap.NguoiTap != "BanThan"),
+                                                         func.count(BuoiTap.MaBuoiTap).filter(and_(BuoiTap.CanhBaoNguoiTap.is_(True), BuoiTap.VoHieu.is_(False)))
+                                                         ).filter(BuoiTap.MaLieuTrinh.in_(ds_ma_lt)).group_by(BuoiTap.MaLieuTrinh)}
 
 
 def _lieu_trinh_dict(lt: LieuTrinhPhucHoi, chi_tiet: list, thong_ke: dict, ten_bn: Optional[str] = None, ten_bs: Optional[str] = None) -> dict:
     d = {"MaLieuTrinh": lt.MaLieuTrinh, "MaBenhNhan": lt.MaBenhNhan, "MaBacSi": lt.MaBacSi, "MucTieu": lt.MucTieu, "NgayBatDau": lt.NgayBatDau,
          "NgayKetThuc": lt.NgayKetThuc, "TrangThai": lt.TrangThai, "NgayTao": lt.NgayTao, "ChiTiet": chi_tiet,
-         "ThongKe": thong_ke.get(lt.MaLieuTrinh, {"SoBuoi": 0, "SoBuoiHoanTat": 0, "BuoiGanNhat": None})}
+         "ThongKe": thong_ke.get(lt.MaLieuTrinh, {"SoBuoi": 0, "SoBuoiHoanTat": 0, "BuoiGanNhat": None, "SoBuoiNguoiKhac": 0, "SoBuoiCanhBao": 0})}
     if ten_bn is not None:
         d["TenBenhNhan"] = ten_bn
     if ten_bs is not None:
@@ -116,9 +121,17 @@ def _kq_dict(k: KetQuaBaiTap, ten: Optional[str]) -> dict:
             "GocLonNhat": float(k.GocLonNhat) if k.GocLonNhat is not None else None, "GocNhoNhat": float(k.GocNhoNhat) if k.GocNhoNhat is not None else None}
 
 
-def _buoi_dict(b: BuoiTap, ket_qua: list) -> dict:
+def _buoi_dict(b: BuoiTap, ket_qua: list, ten_nguoi_nha: Optional[dict] = None) -> dict:
+    ten = b.TenNguoiKhac if b.NguoiTap == "Khac" else ((ten_nguoi_nha or {}).get(b.MaNguoiNha) if b.NguoiTap == "NguoiNha" else None)
     return {"MaBuoiTap": b.MaBuoiTap, "MaLieuTrinh": b.MaLieuTrinh, "ThoiGianBatDau": b.ThoiGianBatDau, "ThoiGianKetThuc": b.ThoiGianKetThuc,
-            "DiemDauTruoc": b.DiemDauTruoc, "DiemDauSau": b.DiemDauSau, "DungSom": b.DungSom, "LyDoDung": b.LyDoDung, "GhiChu": b.GhiChu, "KetQua": ket_qua}
+            "DiemDauTruoc": b.DiemDauTruoc, "DiemDauSau": b.DiemDauSau, "DungSom": b.DungSom, "LyDoDung": b.LyDoDung, "GhiChu": b.GhiChu, "KetQua": ket_qua,
+            "NguoiTap": b.NguoiTap, "TenNguoiTap": ten, "CanhBaoNguoiTap": bool(b.CanhBaoNguoiTap), "DoLechCoThe": float(b.DoLechCoThe) if b.DoLechCoThe is not None else None,
+            "VoHieu": bool(b.VoHieu), "LyDoXuLy": b.LyDoXuLy, "NgayXuLy": b.NgayXuLy}
+
+
+def _ten_nguoi_nha(db: Session, ds_buoi) -> dict:
+    ma = {b.MaNguoiNha for b in ds_buoi if b.MaNguoiNha}
+    return dict(db.query(NguoiNha.MaNguoiNha, NguoiNha.HoTen).filter(NguoiNha.MaNguoiNha.in_(ma)).all()) if ma else {}
 
 
 def _ket_qua_theo_buoi(db: Session, ds_ma_buoi) -> dict:
@@ -192,6 +205,22 @@ class BatDauBuoiReq(BaseModel):
     model_config = ConfigDict(extra="forbid")
     MaLieuTrinh: str = Field(min_length=1, max_length=10)
     DiemDauTruoc: Optional[int] = Field(default=None, ge=0, le=10)
+    NguoiTap: Literal["BanThan", "NguoiNha", "Khac"] = "BanThan"        # ai đang tập: khai báo mỗi buổi
+    MaNguoiNha: Optional[str] = Field(default=None, max_length=10)
+    TenNguoiKhac: Optional[str] = Field(default=None, max_length=100)
+
+    @model_validator(mode="after")
+    def khop_nguoi_tap(self):
+        self.TenNguoiKhac = " ".join((self.TenNguoiKhac or "").split()) or None
+        if self.NguoiTap == "NguoiNha" and not self.MaNguoiNha:
+            raise ValueError("Chọn người nhà đang tập")
+        if self.NguoiTap == "Khac" and (not self.TenNguoiKhac or len(self.TenNguoiKhac) < 2):
+            raise ValueError("Nhập tên người đang tập")
+        if self.NguoiTap != "NguoiNha":
+            self.MaNguoiNha = None
+        if self.NguoiTap != "Khac":
+            self.TenNguoiKhac = None
+        return self
 
 
 @benh_nhan.post("/sessions")
@@ -213,7 +242,10 @@ def bat_dau_buoi_tap(req: BatDauBuoiReq, bn: BenhNhan = Depends(get_current_pati
                                         BuoiTap.ThoiGianBatDau > bay_gio - datetime.timedelta(hours=TOI_DA_GIO_BUOI_MO)).first())
     if dang_mo is not None:
         raise HTTPException(status_code=409, detail="Còn một buổi tập chưa kết thúc (mã %s). Hãy kết thúc buổi đó trước." % dang_mo.MaBuoiTap)
-    buoi = BuoiTap(MaBuoiTap=tao_ma("BU"), MaLieuTrinh=lt.MaLieuTrinh, ThoiGianBatDau=bay_gio, DiemDauTruoc=req.DiemDauTruoc, DungSom=False)
+    if req.NguoiTap == "NguoiNha" and db.query(BenhNhanNguoiNha).filter(BenhNhanNguoiNha.MaBenhNhan == bn.MaBenhNhan, BenhNhanNguoiNha.MaNguoiNha == req.MaNguoiNha).first() is None:
+        raise HTTPException(status_code=422, detail="Người nhà này không có trong danh sách người nhà của bạn")
+    buoi = BuoiTap(MaBuoiTap=tao_ma("BU"), MaLieuTrinh=lt.MaLieuTrinh, ThoiGianBatDau=bay_gio, DiemDauTruoc=req.DiemDauTruoc, DungSom=False,
+                   NguoiTap=req.NguoiTap, MaNguoiNha=req.MaNguoiNha, TenNguoiKhac=req.TenNguoiKhac)
     db.add(buoi)
     db.commit()
     return {"message": "Đã bắt đầu buổi tập", "MaBuoiTap": buoi.MaBuoiTap, "ThoiGianBatDau": buoi.ThoiGianBatDau}
@@ -242,6 +274,7 @@ class KetThucBuoiReq(BaseModel):
     LyDoDung: Optional[str] = Field(default=None, max_length=200)
     GhiChu: Optional[str] = Field(default=None, max_length=500)
     KetQua: List[KetQuaReq] = Field(default_factory=list, max_length=20)
+    ChiSoCoThe: Optional[Dict[str, float]] = Field(default=None, max_length=12)     # tỷ lệ cơ thể đo trong buổi (số, không có ảnh); n = số khung hình
 
 
 @benh_nhan.put("/sessions/{ma_buoi}/finish")
@@ -281,8 +314,24 @@ def ket_thuc_buoi_tap(ma_buoi: str, req: KetThucBuoiReq, bn: BenhNhan = Depends(
     buoi.ThoiGianKetThuc = max(bay_gio_vn(), buoi.ThoiGianBatDau)
     buoi.DiemDauSau, buoi.DungSom, buoi.LyDoDung = req.DiemDauSau, req.DungSom, ly_do
     buoi.GhiChu = (req.GhiChu or "").strip() or None
+    canh_bao = False
+    if req.ChiSoCoThe and req.KetQua:
+        goc_nhin = {g for (g,) in db.query(BaiTap.GocNhin).filter(BaiTap.MaBaiTap.in_({k[0] for k in khoa}))}
+        view = "Nghieng" if goc_nhin == {"Nghieng"} else "Truoc"
+        mau = db.query(MauCoThe).filter(MauCoThe.MaBenhNhan == bn.MaBenhNhan).with_for_update().first()
+        if buoi.NguoiTap == "BanThan":
+            dg = danh_gia_nguoi_tap(req.ChiSoCoThe, getattr(mau, view) if mau else None)
+            if dg["chi_so"] is not None:
+                buoi.ChiSoCoThe, buoi.DoLechCoThe, buoi.CanhBaoNguoiTap = dg["chi_so"], dg["do_lech"], dg["canh_bao"]
+                canh_bao = dg["canh_bao"]
+                if dg["cap_nhat_mau"] and not buoi.VoHieu:     # chỉ buổi tự tập, không bị cảnh báo mới được dùng để học mẫu chuẩn
+                    if mau is None:
+                        mau = MauCoThe(MaBenhNhan=bn.MaBenhNhan)
+                        db.add(mau)
+                    setattr(mau, view, cap_nhat_mau_co_the(getattr(mau, view), dg["chi_so"]))
+                    mau.NgayCapNhat = bay_gio_vn()
     db.commit()
-    return {"message": "Đã lưu kết quả buổi tập", "MaBuoiTap": buoi.MaBuoiTap, "ThoiGianKetThuc": buoi.ThoiGianKetThuc}
+    return {"message": "Đã lưu kết quả buổi tập", "MaBuoiTap": buoi.MaBuoiTap, "ThoiGianKetThuc": buoi.ThoiGianKetThuc, "CanhBaoNguoiTap": canh_bao}
 
 
 @benh_nhan.get("/sessions")
@@ -294,7 +343,8 @@ def lich_su_buoi_tap(response: Response, maLieuTrinh: Optional[str] = Query(defa
         query = query.filter(BuoiTap.MaLieuTrinh == maLieuTrinh)
     ds = _phan_trang(query.order_by(BuoiTap.ThoiGianBatDau.desc(), BuoiTap.MaBuoiTap), trang, soDong, response).all()
     kq = _ket_qua_theo_buoi(db, [b.MaBuoiTap for b in ds])
-    return [_buoi_dict(b, kq.get(b.MaBuoiTap, [])) for b in ds]
+    nn = _ten_nguoi_nha(db, ds)
+    return [_buoi_dict(b, kq.get(b.MaBuoiTap, []), nn) for b in ds]
 
 
 # ================================================================== BÁC SĨ
@@ -428,11 +478,12 @@ def chi_tiet_lieu_trinh(ma_lieu_trinh: str, bs: BacSi = Depends(get_current_doct
                      "GocLonNhat": float(lon) if lon is not None else None, "GocNhoNhat": float(nho) if nho is not None else None}
                     for ma, ben, dat, sai, lon, nho in (db.query(KetQuaBaiTap.MaBaiTap, KetQuaBaiTap.Ben, func.sum(KetQuaBaiTap.SoLanDat), func.sum(KetQuaBaiTap.SoLanSai),
                                                                  func.max(KetQuaBaiTap.GocLonNhat), func.min(KetQuaBaiTap.GocNhoNhat))
-                                                        .join(BuoiTap, BuoiTap.MaBuoiTap == KetQuaBaiTap.MaBuoiTap).filter(BuoiTap.MaLieuTrinh == lt.MaLieuTrinh)
+                                                        .join(BuoiTap, BuoiTap.MaBuoiTap == KetQuaBaiTap.MaBuoiTap).filter(BuoiTap.MaLieuTrinh == lt.MaLieuTrinh, BuoiTap.NguoiTap == "BanThan", BuoiTap.VoHieu.is_(False))
                                                         .group_by(KetQuaBaiTap.MaBaiTap, KetQuaBaiTap.Ben).order_by(KetQuaBaiTap.MaBaiTap, KetQuaBaiTap.Ben))]
     buoi = db.query(BuoiTap).filter(BuoiTap.MaLieuTrinh == lt.MaLieuTrinh).order_by(BuoiTap.ThoiGianBatDau.desc(), BuoiTap.MaBuoiTap).limit(20).all()
     kq = _ket_qua_theo_buoi(db, [b.MaBuoiTap for b in buoi])
-    d["BuoiTap"] = [_buoi_dict(b, kq.get(b.MaBuoiTap, [])) for b in buoi]
+    nn = _ten_nguoi_nha(db, buoi)
+    d["BuoiTap"] = [_buoi_dict(b, kq.get(b.MaBuoiTap, []), nn) for b in buoi]
     return d
 
 
@@ -456,6 +507,43 @@ def sua_lieu_trinh(ma_lieu_trinh: str, req: LieuTrinhSuaReq, bs: BacSi = Depends
         _them_chi_tiet(db, lt.MaLieuTrinh, req.ChiTiet)
     db.commit()
     return {"message": "Đã cập nhật liệu trình", "MaLieuTrinh": lt.MaLieuTrinh}
+
+
+class XuLyBuoiReq(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    Hanh: Literal["VoHieu", "XacNhan", "KhoiPhuc"]
+    LyDo: Optional[str] = Field(default=None, max_length=200)
+
+
+@bac_si.put("/sessions/{ma_buoi}/review")
+def xu_ly_buoi_tap(ma_buoi: str, req: XuLyBuoiReq, bs: BacSi = Depends(get_current_doctor), db: Session = Depends(get_db)):
+    """Bác sĩ xem lại buổi tập (do người khác tập hoặc bị cảnh báo dáng người): VoHieu = không tính vào tiến độ; XacNhan = đúng là bệnh nhân (bỏ cảnh báo);
+    KhoiPhuc = tính lại buổi đã vô hiệu. Chỉ với buổi thuộc liệu trình do chính bác sĩ lập."""
+    buoi = (db.query(BuoiTap).join(LieuTrinhPhucHoi, LieuTrinhPhucHoi.MaLieuTrinh == BuoiTap.MaLieuTrinh)
+            .filter(BuoiTap.MaBuoiTap == ma_buoi.strip(), LieuTrinhPhucHoi.MaBacSi == bs.MaBacSi).with_for_update(of=BuoiTap).first())
+    if buoi is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy buổi tập")
+    ly_do = " ".join((req.LyDo or "").split()) or None
+    if req.Hanh == "VoHieu":
+        if not ly_do:
+            raise HTTPException(status_code=422, detail="Cần nhập lý do vô hiệu hóa buổi tập")
+        if buoi.VoHieu:
+            raise HTTPException(status_code=409, detail="Buổi tập này đã bị vô hiệu hóa")
+        buoi.VoHieu = True
+        if buoi.ChiSoCoThe is not None:   # buổi này có thể đã góp vào mẫu chuẩn: xóa mẫu, các buổi hợp lệ SAU này sẽ học lại
+            lt = db.get(LieuTrinhPhucHoi, buoi.MaLieuTrinh)
+            db.query(MauCoThe).filter(MauCoThe.MaBenhNhan == lt.MaBenhNhan).delete(synchronize_session=False)
+    elif req.Hanh == "XacNhan":
+        if not buoi.CanhBaoNguoiTap:
+            raise HTTPException(status_code=409, detail="Buổi tập này không có cảnh báo cần xác nhận")
+        buoi.CanhBaoNguoiTap = False
+    else:
+        if not buoi.VoHieu:
+            raise HTTPException(status_code=409, detail="Buổi tập này chưa bị vô hiệu hóa")
+        buoi.VoHieu = False
+    buoi.LyDoXuLy, buoi.MaBacSiXuLy, buoi.NgayXuLy = ly_do or ("Bác sĩ " + ("xác nhận đúng bệnh nhân" if req.Hanh == "XacNhan" else "khôi phục buổi tập")), bs.MaBacSi, bay_gio_vn()
+    db.commit()
+    return {"message": "Đã cập nhật buổi tập", "MaBuoiTap": buoi.MaBuoiTap, "VoHieu": buoi.VoHieu, "CanhBaoNguoiTap": buoi.CanhBaoNguoiTap}
 
 
 @bac_si.put("/plans/{ma_lieu_trinh}/status")

@@ -9,17 +9,22 @@ from .tri_lieu import benh_nhan as tri_lieu_benh_nhan_router, bac_si as tri_lieu
 from .bai_viet import cong_khai as bai_viet_cong_khai_router, quan_tri as bai_viet_quan_tri_router
 from .anh_ho_so import quan_tri as anh_quan_tri_router, dang_nhap as anh_dang_nhap_router, cong_khai as anh_cong_khai_router
 from .trang_web import quan_tri as trang_web_quan_tri_router, cong_khai as trang_web_cong_khai_router
+from .can_lam_sang import bac_si as cls_bac_si_router, nhan_vien as cls_nhan_vien_router, quan_tri as cls_quan_tri_router, benh_nhan as cls_benh_nhan_router
 from app.core.xac_thuc import yeu_cau_vai_tro
 
 api_router = APIRouter()
 api_router.include_router(auth_router, prefix="/auth", tags=["Auth"])
 api_router.include_router(patient_portal_router, prefix="/patient", tags=["Patient Portal"])
 api_router.include_router(doctor_portal_router, prefix="/doctor", tags=["Doctor Portal"])
+api_router.include_router(cls_bac_si_router, prefix="/doctor", tags=["Doctor CLS"])
 api_router.include_router(staff_portal_router, prefix="/staff", tags=["Staff Portal"])
+api_router.include_router(cls_nhan_vien_router, prefix="/staff", tags=["Staff CLS"])
 # Toàn bộ API quản trị bắt buộc đăng nhập bằng tài khoản ADMIN
 api_router.include_router(admin_portal_router, prefix="/admin", tags=["Admin Portal"], dependencies=[Depends(yeu_cau_vai_tro("ADMIN"))])
 api_router.include_router(admin_bao_cao_router, prefix="/admin/reports", tags=["Admin Reports"], dependencies=[Depends(yeu_cau_vai_tro("ADMIN"))])
+api_router.include_router(cls_quan_tri_router, prefix="/admin", tags=["Admin CLS"], dependencies=[Depends(yeu_cau_vai_tro("ADMIN"))])
 api_router.include_router(tri_lieu_quan_tri_router, prefix="/admin/therapy", tags=["Admin Therapy"], dependencies=[Depends(yeu_cau_vai_tro("ADMIN"))])
+api_router.include_router(cls_benh_nhan_router, prefix="/patient", tags=["Patient CLS"])
 api_router.include_router(tri_lieu_benh_nhan_router, prefix="/patient/therapy", tags=["Patient Therapy"])
 api_router.include_router(tri_lieu_bac_si_router, prefix="/doctor/therapy", tags=["Doctor Therapy"])
 api_router.include_router(tri_lieu_chung_router, prefix="/therapy", tags=["Therapy"])
