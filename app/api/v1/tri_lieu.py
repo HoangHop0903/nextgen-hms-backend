@@ -21,6 +21,7 @@ from app.api.v1.patient_portal import get_current_patient
 from app.api.v1.staff_portal import _phan_trang
 from app.core.database import get_db
 from app.core.nguoi_tap import danh_gia as danh_gia_nguoi_tap, cap_nhat_mau as cap_nhat_mau_co_the
+from app.core.passkey import kiem_tra_xac_thuc
 from app.core.tien_ich import bay_gio_vn, tao_ma
 from app.core.xac_thuc import lay_tai_khoan_hien_tai
 from app.models.models import BacSi, BenhNhan, BenhNhanNguoiNha, NguoiNha, TaiKhoan
@@ -125,7 +126,7 @@ def _buoi_dict(b: BuoiTap, ket_qua: list, ten_nguoi_nha: Optional[dict] = None) 
     ten = b.TenNguoiKhac if b.NguoiTap == "Khac" else ((ten_nguoi_nha or {}).get(b.MaNguoiNha) if b.NguoiTap == "NguoiNha" else None)
     return {"MaBuoiTap": b.MaBuoiTap, "MaLieuTrinh": b.MaLieuTrinh, "ThoiGianBatDau": b.ThoiGianBatDau, "ThoiGianKetThuc": b.ThoiGianKetThuc,
             "DiemDauTruoc": b.DiemDauTruoc, "DiemDauSau": b.DiemDauSau, "DungSom": b.DungSom, "LyDoDung": b.LyDoDung, "GhiChu": b.GhiChu, "KetQua": ket_qua,
-            "NguoiTap": b.NguoiTap, "TenNguoiTap": ten, "CanhBaoNguoiTap": bool(b.CanhBaoNguoiTap), "DoLechCoThe": float(b.DoLechCoThe) if b.DoLechCoThe is not None else None,
+            "NguoiTap": b.NguoiTap, "DaXacThuc": bool(b.DaXacThuc), "TenNguoiTap": ten, "CanhBaoNguoiTap": bool(b.CanhBaoNguoiTap), "DoLechCoThe": float(b.DoLechCoThe) if b.DoLechCoThe is not None else None,
             "VoHieu": bool(b.VoHieu), "LyDoXuLy": b.LyDoXuLy, "NgayXuLy": b.NgayXuLy}
 
 
@@ -208,6 +209,7 @@ class BatDauBuoiReq(BaseModel):
     NguoiTap: Literal["BanThan", "NguoiNha", "Khac"] = "BanThan"        # ai đang tập: khai báo mỗi buổi
     MaNguoiNha: Optional[str] = Field(default=None, max_length=10)
     TenNguoiKhac: Optional[str] = Field(default=None, max_length=100)
+    XacThucToken: Optional[str] = Field(default=None, max_length=2000)   # mã sau khi xác thực bằng Face ID/vân tay (tùy chọn)
 
     @model_validator(mode="after")
     def khop_nguoi_tap(self):
@@ -244,8 +246,13 @@ def bat_dau_buoi_tap(req: BatDauBuoiReq, bn: BenhNhan = Depends(get_current_pati
         raise HTTPException(status_code=409, detail="Còn một buổi tập chưa kết thúc (mã %s). Hãy kết thúc buổi đó trước." % dang_mo.MaBuoiTap)
     if req.NguoiTap == "NguoiNha" and db.query(BenhNhanNguoiNha).filter(BenhNhanNguoiNha.MaBenhNhan == bn.MaBenhNhan, BenhNhanNguoiNha.MaNguoiNha == req.MaNguoiNha).first() is None:
         raise HTTPException(status_code=422, detail="Người nhà này không có trong danh sách người nhà của bạn")
+    da_xac_thuc = False
+    if req.XacThucToken:
+        if not kiem_tra_xac_thuc(req.XacThucToken, bn.MaTaiKhoan):
+            raise HTTPException(status_code=400, detail="Xác thực bằng Face ID/vân tay đã hết hạn, vui lòng xác thực lại")   # không dùng 401: giao diện sẽ hiểu là hết phiên và đăng xuất
+        da_xac_thuc = True
     buoi = BuoiTap(MaBuoiTap=tao_ma("BU"), MaLieuTrinh=lt.MaLieuTrinh, ThoiGianBatDau=bay_gio, DiemDauTruoc=req.DiemDauTruoc, DungSom=False,
-                   NguoiTap=req.NguoiTap, MaNguoiNha=req.MaNguoiNha, TenNguoiKhac=req.TenNguoiKhac)
+                   NguoiTap=req.NguoiTap, MaNguoiNha=req.MaNguoiNha, TenNguoiKhac=req.TenNguoiKhac, DaXacThuc=da_xac_thuc)
     db.add(buoi)
     db.commit()
     return {"message": "Đã bắt đầu buổi tập", "MaBuoiTap": buoi.MaBuoiTap, "ThoiGianBatDau": buoi.ThoiGianBatDau}

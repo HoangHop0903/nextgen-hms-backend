@@ -11,6 +11,7 @@ from .anh_ho_so import quan_tri as anh_quan_tri_router, dang_nhap as anh_dang_nh
 from .trang_web import quan_tri as trang_web_quan_tri_router, cong_khai as trang_web_cong_khai_router
 from .can_lam_sang import bac_si as cls_bac_si_router, nhan_vien as cls_nhan_vien_router, quan_tri as cls_quan_tri_router, benh_nhan as cls_benh_nhan_router
 from .chuyen_khoa import bac_si as chuyen_khoa_bac_si_router, benh_nhan as chuyen_khoa_benh_nhan_router
+from .passkey import benh_nhan as passkey_benh_nhan_router
 from app.core.xac_thuc import yeu_cau_vai_tro
 
 api_router = APIRouter()
@@ -25,6 +26,7 @@ api_router.include_router(admin_portal_router, prefix="/admin", tags=["Admin Por
 api_router.include_router(admin_bao_cao_router, prefix="/admin/reports", tags=["Admin Reports"], dependencies=[Depends(yeu_cau_vai_tro("ADMIN"))])
 api_router.include_router(chuyen_khoa_bac_si_router, prefix="/doctor", tags=["Doctor Referral"])
 api_router.include_router(chuyen_khoa_benh_nhan_router, prefix="/patient", tags=["Patient Referral"])
+api_router.include_router(passkey_benh_nhan_router, prefix="/patient", tags=["Patient Passkey"])
 api_router.include_router(cls_quan_tri_router, prefix="/admin", tags=["Admin CLS"], dependencies=[Depends(yeu_cau_vai_tro("ADMIN"))])
 api_router.include_router(tri_lieu_quan_tri_router, prefix="/admin/therapy", tags=["Admin Therapy"], dependencies=[Depends(yeu_cau_vai_tro("ADMIN"))])
 api_router.include_router(cls_benh_nhan_router, prefix="/patient", tags=["Patient CLS"])

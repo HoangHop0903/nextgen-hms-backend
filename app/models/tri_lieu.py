@@ -92,6 +92,7 @@ class BuoiTap(Base):
     LyDoXuLy = Column(String(200))
     MaBacSiXuLy = Column(String(10), ForeignKey('BacSi.MaBacSi'))
     NgayXuLy = Column(DateTime)
+    DaXacThuc = Column(Boolean, nullable=False, server_default=text('false'))   # mở buổi sau khi xác thực bằng Face ID/vân tay (passkey)
 
 
 class MauCoThe(Base):
