@@ -12,6 +12,7 @@ from .trang_web import quan_tri as trang_web_quan_tri_router, cong_khai as trang
 from .can_lam_sang import bac_si as cls_bac_si_router, nhan_vien as cls_nhan_vien_router, quan_tri as cls_quan_tri_router, benh_nhan as cls_benh_nhan_router
 from .chuyen_khoa import bac_si as chuyen_khoa_bac_si_router, benh_nhan as chuyen_khoa_benh_nhan_router
 from .passkey import benh_nhan as passkey_benh_nhan_router
+from .danh_gia import benh_nhan as danh_gia_benh_nhan_router, cong_khai as danh_gia_cong_khai_router, quan_tri as danh_gia_quan_tri_router
 from app.core.xac_thuc import yeu_cau_vai_tro
 
 api_router = APIRouter()
@@ -27,6 +28,8 @@ api_router.include_router(admin_bao_cao_router, prefix="/admin/reports", tags=["
 api_router.include_router(chuyen_khoa_bac_si_router, prefix="/doctor", tags=["Doctor Referral"])
 api_router.include_router(chuyen_khoa_benh_nhan_router, prefix="/patient", tags=["Patient Referral"])
 api_router.include_router(passkey_benh_nhan_router, prefix="/patient", tags=["Patient Passkey"])
+api_router.include_router(danh_gia_benh_nhan_router, prefix="/patient", tags=["Patient Reviews"])
+api_router.include_router(danh_gia_quan_tri_router, prefix="/admin/reviews", tags=["Admin Reviews"], dependencies=[Depends(yeu_cau_vai_tro("ADMIN"))])
 api_router.include_router(cls_quan_tri_router, prefix="/admin", tags=["Admin CLS"], dependencies=[Depends(yeu_cau_vai_tro("ADMIN"))])
 api_router.include_router(tri_lieu_quan_tri_router, prefix="/admin/therapy", tags=["Admin Therapy"], dependencies=[Depends(yeu_cau_vai_tro("ADMIN"))])
 api_router.include_router(cls_benh_nhan_router, prefix="/patient", tags=["Patient CLS"])
@@ -39,5 +42,6 @@ api_router.include_router(trang_web_quan_tri_router, prefix="/admin", tags=["Adm
 api_router.include_router(anh_dang_nhap_router, tags=["Photo"])
 # API công khai, chỉ đọc, không cần đăng nhập
 api_router.include_router(bai_viet_cong_khai_router, prefix="/public", tags=["Public"])
+api_router.include_router(danh_gia_cong_khai_router, prefix="/public", tags=["Public"])
 api_router.include_router(anh_cong_khai_router, prefix="/public", tags=["Public"])
 api_router.include_router(trang_web_cong_khai_router, prefix="/public", tags=["Public"])

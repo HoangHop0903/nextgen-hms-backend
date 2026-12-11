@@ -575,8 +575,9 @@ def get_doctors_admin(response: Response, q: Optional[str] = Query(default=None,
                       db: Session = Depends(get_db)):
     query = db.query(BacSi)
     if q and q.strip():
-        mau = _mau_tim(q)
-        query = query.filter(or_(_co(BacSi.HoTen, mau), _co(BacSi.SDT, mau), _co(BacSi.MaBacSi, mau)))
+        mau = _mau_tim(q)   # tìm theo họ tên (không cần gõ dấu), mã, SĐT, email và TÊN ĐĂNG NHẬP của bác sĩ
+        query = query.join(TaiKhoan, TaiKhoan.MaTaiKhoan == BacSi.MaTaiKhoan).filter(
+            or_(_co(BacSi.HoTen, mau), _co(BacSi.SDT, mau), _co(BacSi.MaBacSi, mau), _co(BacSi.Email, mau), _co(TaiKhoan.TenDangNhap, mau), _co(TaiKhoan.Email, mau)))
     if maChuyenKhoa:
         query = query.filter(BacSi.MaChuyenKhoa == maChuyenKhoa)
     if trangThai is not None:

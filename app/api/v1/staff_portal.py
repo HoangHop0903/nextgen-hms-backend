@@ -1,6 +1,7 @@
 """Cổng nhân viên (quầy tiếp nhận / thu ngân): tổng quan, lịch hẹn, bệnh nhân, đặt lịch tại quầy, tiếp nhận, hàng đợi,
 hóa đơn, hoàn tiền, thuốc (chỉ đọc), yêu cầu hỗ trợ. Mục chỉ đọc không gắn với một nhân viên cụ thể cho phép thêm ADMIN."""
 import datetime
+import unicodedata
 import logging
 import re
 from typing import Optional
@@ -62,13 +63,31 @@ def get_staff_or_admin(token: str = Depends(oauth2_scheme), db: Session = Depend
 
 
 # ------------------------------------------------------------------ Tiện ích chung
+def _lap_bang_bo_dau():
+    """Bảng đổi chữ có dấu -> không dấu (cả hoa lẫn thường, kể cả đ/Đ) để tìm kiếm không phụ thuộc gõ dấu."""
+    co, khong = {}, {}
+    for cp in range(0x00C0, 0x1EFA):
+        ch = chr(cp); d = unicodedata.normalize("NFD", ch)
+        if len(d) > 1 and d[0].isascii() and d[0].isalpha():
+            co[ch] = d[0].lower()
+    co["đ"] = co["Đ"] = "d"
+    return "".join(co.keys()), "".join(co.values())
+
+
+_CO_DAU, _KHONG_DAU = _lap_bang_bo_dau()
+_BANG_PY = str.maketrans(_CO_DAU, _KHONG_DAU)
+
+
 def _mau_tim(q: str) -> str:
-    """Mẫu LIKE '%q%' đã thoát ký tự đặc biệt (% _ \\) để từ khóa người dùng không thành ký tự đại diện."""
-    return "%" + q.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+    """Mẫu LIKE '%q%' không phân biệt hoa thường và DẤU tiếng Việt ("Quoc Bao" tìm được "Lê Quốc Bảo"),
+    đã thoát ký tự đặc biệt (% _ \\) để từ khóa người dùng không thành ký tự đại diện. Dùng cùng _co()."""
+    t = q.strip().translate(_BANG_PY).lower()
+    return "%" + t.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
 
 
 def _co(cot, mau: str):
-    return cot.ilike(mau, escape="\\")
+    """cot chứa mẫu (đã bỏ dấu và chữ thường ở cả hai phía; xem _mau_tim)."""
+    return func.lower(func.translate(cot, _CO_DAU, _KHONG_DAU)).like(mau, escape="\\")
 
 
 def _phan_trang(query, trang: int, so_dong: int, response: Response):
