@@ -4,8 +4,8 @@
   bac_si    (/doctor/emergency) : bật/tắt "Trực cấp cứu" và gửi vị trí, xem lời mời, nhận / từ chối, cập nhật tiến trình
 
 Điều phối KHÔNG cần tiến trình nền (máy chủ chạy dạng hàm theo yêu cầu): mỗi lần bệnh nhân hỏi trạng thái, máy chủ khóa dòng
-yêu cầu, cho các lời mời quá hạn hết hiệu lực rồi mời bác sĩ gần nhất kế tiếp. Bác sĩ được mời lần lượt từng người (không mời
-dồn), bán kính mở rộng theo thời gian chờ, tổng thời gian chờ có hạn.
+yêu cầu rồi BÁO CÙNG LÚC cho mọi bác sĩ đang trực trong 10 km (bác sĩ vào trực muộn được thêm ở lần hỏi sau). Mỗi bác sĩ thấy
+khoảng cách của mình; ai nhận TRƯỚC thì được ca, lời mời của những người còn lại tự hủy. Lời mời mở tối đa 240 giây.
 
 Riêng tư: lời mời chỉ cho bác sĩ thấy khoảng cách và mô tả; tên, số điện thoại, tọa độ bệnh nhân chỉ lộ SAU KHI bác sĩ nhận.
 Bệnh nhân chỉ thấy vị trí bác sĩ khi bác sĩ đã nhận và yêu cầu còn đang xử lý. Bác sĩ tắt trực thì tọa độ bị xóa."""
@@ -31,10 +31,9 @@ bac_si = APIRouter()
 
 DANG_XU_LY = ("TimBacSi", "DaNhan", "DangDen", "DaDen")
 DANG_LAM = ("DaNhan", "DangDen", "DaDen")
-GIAY_MOI = 45                 # thời gian một bác sĩ có để nhận
-TONG_CHO_GIAY = 240           # quá thời gian này mà chưa ai nhận: KhongCoNguoi
+TONG_CHO_GIAY = 240           # lời mời mở trong ngần này giây kể từ lúc bắt đầu tìm; quá thì KhongCoNguoi
 GIAY_VI_TRI_CU = 90           # vị trí bác sĩ cũ hơn mức này thì không được mời
-BAN_KINH_KM = ((0, 5.0), (60, 15.0), (120, 30.0))   # (số giây đã chờ từ, bán kính km)
+BAN_KINH_KM = 10.0            # chỉ báo cho bác sĩ trực trong vòng bán kính này (đường chim bay)
 TOC_DO_KMH, HE_SO_DUONG = 30.0, 1.4                  # ước lượng thời gian đến: đường chim bay x 1,4 ở 30 km/h
 GIOI_HAN_TAO = GioiHan(toi_da=3, cua_so_giay=10 * 60)       # theo bệnh nhân
 GIOI_HAN_VI_TRI = GioiHan(toi_da=40, cua_so_giay=60)        # theo bác sĩ (gửi vị trí mỗi ~10 giây)
@@ -129,25 +128,25 @@ def dieu_phoi(db: Session, yc: YeuCauCapCuu) -> None:
         for lm in db.query(LoiMoiCapCuu).filter(LoiMoiCapCuu.MaYeuCau == yc.MaYeuCau, LoiMoiCapCuu.TrangThai == "ChoPhanHoi").all():
             lm.TrangThai = "Huy"
         return
-    if db.query(LoiMoiCapCuu).filter(LoiMoiCapCuu.MaYeuCau == yc.MaYeuCau, LoiMoiCapCuu.TrangThai == "ChoPhanHoi").first():
-        return                                                  # đang chờ một bác sĩ trả lời
-    ban_kinh = max(r for tu, r in BAN_KINH_KM if cho >= tu)
     cu = bay_gio - datetime.timedelta(seconds=GIAY_VI_TRI_CU)
     ung_vien = (db.query(BacSiTruc).join(BacSi, BacSi.MaBacSi == BacSiTruc.MaBacSi)
                 .filter(BacSiTruc.DangTruc.is_(True), BacSi.TrangThai.is_(True), BacSiTruc.ViDo.isnot(None), BacSiTruc.KinhDo.isnot(None), BacSiTruc.CapNhat >= cu).all())
     ban = {r[0] for r in db.query(YeuCauCapCuu.MaBacSi).filter(YeuCauCapCuu.TrangThai.in_(DANG_LAM), YeuCauCapCuu.MaBacSi.isnot(None)).all()}
-    ban |= {r[0] for r in db.query(LoiMoiCapCuu.MaBacSi).filter(LoiMoiCapCuu.TrangThai == "ChoPhanHoi", LoiMoiCapCuu.HetHan > bay_gio).all()}
-    da_moi = {r[0] for r in db.query(LoiMoiCapCuu.MaBacSi).filter(LoiMoiCapCuu.MaYeuCau == yc.MaYeuCau).all()}
-    tot = None
-    for b in ung_vien:
-        if b.MaBacSi in ban or b.MaBacSi in da_moi:
+    da_co = {lm.MaBacSi: lm for lm in db.query(LoiMoiCapCuu).filter(LoiMoiCapCuu.MaYeuCau == yc.MaYeuCau).all()}
+    han = yc.BatDauTim + datetime.timedelta(seconds=TONG_CHO_GIAY)
+    for b in ung_vien:                                          # báo CÙNG LÚC cho mọi bác sĩ trực đủ điều kiện; bác sĩ vào trực muộn được thêm ở lần hỏi sau
+        if b.MaBacSi in ban:
             continue
         km = khoang_cach_km(yc.ViDo, yc.KinhDo, b.ViDo, b.KinhDo)
-        if km <= ban_kinh and (tot is None or km < tot[0]):
-            tot = (km, b.MaBacSi)
-    if tot:
-        db.add(LoiMoiCapCuu(MaLoiMoi=tao_ma("LM"), MaYeuCau=yc.MaYeuCau, MaBacSi=tot[1], KhoangCachKm=round(tot[0], 2), TrangThai="ChoPhanHoi", NgayGui=bay_gio,
-                            HetHan=bay_gio + datetime.timedelta(seconds=GIAY_MOI)))
+        if km > BAN_KINH_KM:
+            continue
+        lm = da_co.get(b.MaBacSi)
+        if lm is None:
+            db.add(LoiMoiCapCuu(MaLoiMoi=tao_ma("LM"), MaYeuCau=yc.MaYeuCau, MaBacSi=b.MaBacSi, KhoangCachKm=round(km, 2), TrangThai="ChoPhanHoi", NgayGui=bay_gio, HetHan=han))
+        elif lm.TrangThai == "Huy":                                # lời mời bị hủy vì bác sĩ khác nhận (rồi trả ca) hoặc vì mình đang bận ca khác: mở lại với hạn mới
+            lm.TrangThai, lm.KhoangCachKm, lm.NgayGui, lm.HetHan = "ChoPhanHoi", round(km, 2), bay_gio, han
+        elif lm.TrangThai == "ChoPhanHoi":
+            lm.KhoangCachKm = round(km, 2)                       # bác sĩ di chuyển: cập nhật khoảng cách; đã từ chối / hết hạn thì không mời lại
 
 
 # ====================================================================== Hiển thị
@@ -156,10 +155,8 @@ def _trang_thai_cho_benh_nhan(db: Session, yc: YeuCauCapCuu) -> dict:
     kq = {"ma": yc.MaYeuCau, "trangThai": yc.TrangThai, "moTa": yc.MoTa, "viTri": {"viDo": yc.ViDo, "kinhDo": yc.KinhDo, "doChinhXac": yc.DoChinhXac},
           "ngayTao": yc.NgayTao, "giayDaCho": int((bay_gio - yc.BatDauTim).total_seconds()), "tongChoGiay": TONG_CHO_GIAY, "bacSi": None, "dangMoi": None}
     if yc.TrangThai == "TimBacSi":
-        lm = db.query(LoiMoiCapCuu).filter(LoiMoiCapCuu.MaYeuCau == yc.MaYeuCau, LoiMoiCapCuu.TrangThai == "ChoPhanHoi").first()
-        kq["soLanMoi"] = db.query(LoiMoiCapCuu).filter(LoiMoiCapCuu.MaYeuCau == yc.MaYeuCau).count()
-        if lm:
-            kq["dangMoi"] = {"khoangCachKm": lm.KhoangCachKm}      # chỉ khoảng cách, chưa lộ tên bác sĩ
+        ds = [r[0] for r in db.query(LoiMoiCapCuu.KhoangCachKm).filter(LoiMoiCapCuu.MaYeuCau == yc.MaYeuCau, LoiMoiCapCuu.TrangThai == "ChoPhanHoi", LoiMoiCapCuu.HetHan > bay_gio).all()]
+        kq["dangMoi"] = {"soBacSi": len(ds), "gannhatKm": round(min(ds), 1) if ds else None}   # chỉ số lượng và khoảng cách gần nhất, không lộ tên bác sĩ
     elif yc.MaBacSi and yc.TrangThai in DANG_LAM:
         b = db.query(BacSi).filter(BacSi.MaBacSi == yc.MaBacSi).first()
         t = db.query(BacSiTruc).filter(BacSiTruc.MaBacSi == yc.MaBacSi).first()
@@ -293,7 +290,8 @@ def trang_thai_bac_si(bs: BacSi = Depends(get_current_doctor), db: Session = Dep
            .filter(LoiMoiCapCuu.MaBacSi == bs.MaBacSi, LoiMoiCapCuu.TrangThai == "ChoPhanHoi", LoiMoiCapCuu.HetHan > bay_gio, YeuCauCapCuu.TrangThai == "TimBacSi").all())
     nv = db.query(YeuCauCapCuu).filter(YeuCauCapCuu.MaBacSi == bs.MaBacSi, YeuCauCapCuu.TrangThai.in_(DANG_LAM)).first()
     return {"dangTruc": bool(t and t.DangTruc), "capNhat": t.CapNhat if t else None,
-            "loiMoi": [{"ma": lm.MaLoiMoi, "khoangCachKm": lm.KhoangCachKm, "moTa": yc.MoTa, "conLaiGiay": max(0, int((lm.HetHan - bay_gio).total_seconds()))} for lm, yc in moi],
+            "loiMoi": [{"ma": lm.MaLoiMoi, "khoangCachKm": round(lm.KhoangCachKm, 1), "moTa": yc.MoTa, "conLaiGiay": max(0, int((lm.HetHan - bay_gio).total_seconds())), "tongGiay": TONG_CHO_GIAY}
+                for lm, yc in sorted(moi, key=lambda x: x[0].KhoangCachKm)],
             "nhiemVu": _nhiem_vu_cho_bac_si(db, nv) if nv else None}
 
 
@@ -321,6 +319,8 @@ def nhan(ma: str, bs: BacSi = Depends(get_current_doctor), db: Session = Depends
     yc.TrangThai, yc.MaBacSi, yc.NgayNhan = "DaNhan", bs.MaBacSi, bay_gio
     for khac in db.query(LoiMoiCapCuu).filter(LoiMoiCapCuu.MaYeuCau == yc.MaYeuCau, LoiMoiCapCuu.TrangThai == "ChoPhanHoi", LoiMoiCapCuu.MaLoiMoi != lm.MaLoiMoi).all():
         khac.TrangThai = "Huy"
+    for khac in db.query(LoiMoiCapCuu).filter(LoiMoiCapCuu.MaBacSi == bs.MaBacSi, LoiMoiCapCuu.TrangThai == "ChoPhanHoi", LoiMoiCapCuu.MaLoiMoi != lm.MaLoiMoi).all():
+        khac.TrangThai = "Huy"                  # đang bận ca này thì các lời mời khác tạm ẩn (mở lại nếu ca kia còn mở khi bác sĩ rảnh)
     try:
         db.commit()
     except IntegrityError:
@@ -334,7 +334,6 @@ def tu_choi(ma: str, bs: BacSi = Depends(get_current_doctor), db: Session = Depe
     lm, yc = _loi_moi_cua_toi(db, bs, ma)
     if lm.TrangThai == "ChoPhanHoi":
         lm.TrangThai = "TuChoi"
-        dieu_phoi(db, yc)                   # mời ngay người kế tiếp
     db.commit()
     return {"ok": True}
 
