@@ -19,6 +19,7 @@ from app.core.database import get_db
 from app.core.gioi_han import GioiHan, lay_ip
 from app.core.ho_so import chi_tiet_benh_nhan, lich_su_kham
 from app.core.security import get_password_hash
+from app.core.thu_dien_tu import gui_phieu
 from app.core.tien_ich import bay_gio_vn, tao_ma
 from app.core.xac_thuc import tai_khoan_tu_token
 from app.models.models import (BacSi, BangGiaKham, BenhNhan, BenhNhanNguoiNha, CaKham, ChiTietChiDinhCLS, ChiTietHoaDon, ChuyenKhoa, DatLichKham, DichVuCanLamSang,
@@ -276,6 +277,7 @@ def book_appointment(req: BookRequest, patient: BenhNhan = Depends(get_current_p
     dat_lich, hd = _tao_lich_va_hoa_don(db, patient.MaBenhNhan, req.MaLichLamViec, req.KhungGio, req.LyDoKham, req.MaBangGia)
     db.commit()
     db.refresh(hd)
+    gui_phieu(db, dat_lich.MaDatLich, "dat")  # email phiếu điện tử; lỗi gửi không ảnh hưởng đặt lịch
     return {"message": "Đặt lịch thành công", "MaDatLich": dat_lich.MaDatLich, "KhungGio": req.KhungGio.strip(),
             "MaHoaDon": hd.MaHoaDon, "TongTien": float(hd.TongTien)}
 
@@ -408,6 +410,7 @@ def cancel_booking(ma_dat_lich: str, patient: BenhNhan = Depends(get_current_pat
     b.TrangThai = DA_HUY
     _ghi_lich_su(db, b.MaDatLich, "Bệnh nhân hủy lịch", DA_HUY)
     db.commit()
+    gui_phieu(db, b.MaDatLich, "huy")
     return {"message": "Đã hủy lịch hẹn"}
 
 
@@ -810,6 +813,8 @@ def xu_ly_ket_qua_vnpay(db: Session, params: dict) -> dict:
         # Tiền đã thật sự chuyển nên vẫn ghi nhận đã thanh toán; ghi dấu để nhân viên hoàn tiền (GET /staff/refunds-needed).
         _ghi_lich_su(db, dl.MaDatLich, "CẦN HOÀN TIỀN: thanh toán đến sau khi hủy lịch", DA_HUY)
     db.commit()
+    if not can_hoan_tien and hd.LoaiHoaDon == "Khám":
+        gui_phieu(db, dl.MaDatLich, "da_thanh_toan")
     return {"rsp": "00", "msg": "Confirm Success", "paid": True, "ma_hd": ma_hd, "can_hoan_tien": can_hoan_tien}
 
 

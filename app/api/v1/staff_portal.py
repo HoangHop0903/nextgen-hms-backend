@@ -13,6 +13,7 @@ from sqlalchemy import and_, desc, exists, func, literal, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.core.thu_dien_tu import gui_phieu
 from app.api.v1.patient_portal import (CHO_XAC_NHAN, NOI_DUNG_THU_TRUNG, DA_HUY, DA_TT, DA_XAC_NHAN, HoSoYTeReq, _dong_hoa_don, _dong_nguoi_nha, _hhmm,
                                        _tao_lich_va_hoa_don, _thong_tin_benh_nhan, cap_nhat_ho_so, chi_tiet_hoa_don, get_doctor_schedule,
                                        get_doctors, get_services)
@@ -242,8 +243,11 @@ def update_booking_status(ma_dat_lich: str, req: UpdateStatusRequest, db: Sessio
     ly_do = " ".join((req.LyDo or "").split())
     if ly_do:
         noi_dung += ". Lý do: " + ly_do
+    cu = booking.TrangThai
     doi_trang_thai(db, booking, req.status, noi_dung)
     db.commit()
+    if booking.TrangThai != cu and booking.TrangThai in ("Đã xác nhận", "Đã hủy"):   # chỉ gửi khi trạng thái thật sự đổi
+        gui_phieu(db, ma_dat_lich, "xac_nhan" if booking.TrangThai == "Đã xác nhận" else "huy")
     return {"message": "Đã chuyển trạng thái thành %s" % req.status, "MaDatLich": ma_dat_lich, "TrangThai": booking.TrangThai}
 
 
@@ -607,6 +611,8 @@ def thu_tien_mat(ma_hoa_don: str, db: Session = Depends(get_db), staff: NhanVien
     hd.MaNhanVienThu = staff.MaNhanVien   # ghi nhận người thu để in biên lai và đối chiếu
     hd.NgayThanhToan = max(bay_gio_vn(), hd.NgayLap)
     db.commit()
+    if hd.LoaiHoaDon == "Khám":
+        gui_phieu(db, hd.MaDatLich, "da_thanh_toan")
     return {"message": "Đã ghi nhận thanh toán tiền mặt", "MaHoaDon": hd.MaHoaDon, "TongTien": float(hd.TongTien)}
 
 
