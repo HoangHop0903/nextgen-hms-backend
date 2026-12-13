@@ -6,6 +6,7 @@ from .staff_portal import router as staff_portal_router
 from .admin_portal import router as admin_portal_router
 from .admin_bao_cao import router as admin_bao_cao_router
 from .admin_benh_ly import router as admin_benh_ly_router
+from .quang_cao import benh_nhan as quang_cao_benh_nhan_router, cong_khai as quang_cao_cong_khai_router, quan_tri as quang_cao_quan_tri_router
 from .tri_lieu import benh_nhan as tri_lieu_benh_nhan_router, bac_si as tri_lieu_bac_si_router, quan_tri as tri_lieu_quan_tri_router, chung as tri_lieu_chung_router
 from .bai_viet import cong_khai as bai_viet_cong_khai_router, quan_tri as bai_viet_quan_tri_router
 from .anh_ho_so import quan_tri as anh_quan_tri_router, dang_nhap as anh_dang_nhap_router, cong_khai as anh_cong_khai_router
@@ -28,6 +29,9 @@ api_router.include_router(cls_nhan_vien_router, prefix="/staff", tags=["Staff CL
 api_router.include_router(admin_portal_router, prefix="/admin", tags=["Admin Portal"], dependencies=[Depends(yeu_cau_vai_tro("ADMIN"))])
 api_router.include_router(admin_bao_cao_router, prefix="/admin/reports", tags=["Admin Reports"], dependencies=[Depends(yeu_cau_vai_tro("ADMIN"))])
 api_router.include_router(admin_benh_ly_router, prefix="/admin/clinical", tags=["Admin Clinical"], dependencies=[Depends(yeu_cau_vai_tro("ADMIN"))])
+api_router.include_router(quang_cao_benh_nhan_router, prefix="/patient", tags=["Patient Marketing"])
+api_router.include_router(quang_cao_quan_tri_router, prefix="/admin/campaigns", tags=["Admin Campaigns"], dependencies=[Depends(yeu_cau_vai_tro("ADMIN"))])
+api_router.include_router(quang_cao_cong_khai_router, prefix="/public", tags=["Public"])
 api_router.include_router(chuyen_khoa_bac_si_router, prefix="/doctor", tags=["Doctor Referral"])
 api_router.include_router(chuyen_khoa_benh_nhan_router, prefix="/patient", tags=["Patient Referral"])
 api_router.include_router(passkey_benh_nhan_router, prefix="/patient", tags=["Patient Passkey"])

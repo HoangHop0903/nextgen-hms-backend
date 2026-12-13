@@ -21,6 +21,11 @@ from app.models.models import (BacSi, BangGiaKham, BenhNhan, CaKham, ChuyenKhoa,
                                NhanVien, PhongKham, TaiKhoan, Thuoc)
 from app.schemas.schemas import GIOI_TINH, SDT as KieuSDT, VAI_TRO
 
+def thu_hoi_dong_y_quang_cao(db, ma_tk):
+    """Email của tài khoản bị đổi: sự đồng ý nhận thư quảng cáo gắn với ĐỊA CHỈ cũ nên bị thu hồi (chủ địa chỉ mới chưa từng đồng ý). Không commit."""
+    db.query(BenhNhan).filter(BenhNhan.MaTaiKhoan == ma_tk).update({"NhanQuangCao": False, "NgayDongYQuangCao": None})
+
+
 router = APIRouter()
 
 
@@ -163,7 +168,10 @@ def update_account_info(ma_tk: str, req: UpdateAccountReq, db: Session = Depends
     if req.mat_khau:
         acc.MatKhau = _mat_khau_bam(req.mat_khau)
     if "email" in req.model_fields_set:  # gửi chuỗi rỗng hoặc null để xóa email
-        acc.Email = _email_hop_le(db, req.email, ma_tk)
+        email_moi = _email_hop_le(db, req.email, ma_tk)
+        if (email_moi or "").lower() != (acc.Email or "").lower():
+            thu_hoi_dong_y_quang_cao(db, ma_tk)   # đổi địa chỉ thì sự đồng ý nhận thư quảng cáo của địa chỉ cũ không còn hiệu lực
+        acc.Email = email_moi
     if req.vai_tro:
         vai_tro = req.vai_tro.strip().upper()
         if vai_tro not in VAI_TRO:

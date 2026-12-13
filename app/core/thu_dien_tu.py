@@ -131,3 +131,62 @@ def gui_phieu(db: Session, ma_dat_lich: str, loai: str) -> bool:
     except Exception as e:  # noqa: BLE001 - lỗi thư không được ảnh hưởng nghiệp vụ
         log.warning("Không gửi được email loại %s cho lịch %s (%s)", loai, str(ma_dat_lich)[:12], type(e).__name__)
         return False
+
+
+# ================= Thư quảng cáo =================
+def dung_thu_quang_cao(den: str, tieu_de: str, noi_dung: str, ten_nguoi_nhan: str, lien_ket_huy: str, thu_thu: bool = False) -> EmailMessage:
+    """Thư quảng cáo theo quy định chống thư rác: tiêu đề bắt đầu bằng [QC], nêu rõ người gửi, lý do nhận thư và cách hủy nhận (liên kết trong thân thư và tiêu đề List-Unsubscribe một chạm).
+    Nội dung do quản trị soạn dạng văn bản thường: được thoát ký tự HTML và chỉ ngắt đoạn theo dòng trống, không chèn được mã, liên kết ẩn hay hình."""
+    dau = "[QC] " + ("[Thử] " if thu_thu else "")
+    tieu = " ".join((dau + tieu_de).split())[:150]
+    chao = "Xin chào quý khách,"
+    doan = [d.strip() for d in noi_dung.replace("\r", "").split("\n\n") if d.strip()]
+    chan = ("Đây là thư quảng cáo của NextGen HMS gửi tới bạn vì bạn đã đồng ý nhận thông tin ưu đãi. "
+            "Nếu không muốn nhận nữa, bạn có thể hủy bất cứ lúc nào: ")
+    van_ban = "\n\n".join([chao] + doan + [chan + lien_ket_huy])
+    ban_html = ('<div style="font-family:Arial,sans-serif;max-width:560px;margin:auto;color:#0a1a2c">'
+                '<div style="background:#2f5bff;color:#fff;padding:16px 20px;border-radius:12px 12px 0 0;font-size:18px;font-weight:700">NextGen HMS</div>'
+                '<div style="border:1px solid #e3e7f1;border-top:0;padding:20px;border-radius:0 0 12px 12px">'
+                '<p>%s</p>%s'
+                '<hr style="border:0;border-top:1px solid #e3e7f1;margin:20px 0">'
+                '<p style="font-size:12px;color:#6b7685">%s <a href="%s" style="color:#2f5bff">Hủy nhận thư quảng cáo</a></p></div></div>'
+                % (html.escape(chao), "".join("<p>%s</p>" % html.escape(d).replace("\n", "<br>") for d in doan), html.escape(chan), html.escape(lien_ket_huy, quote=True)))
+    m = EmailMessage()
+    m["Subject"] = tieu
+    m["To"] = den
+    m["List-Unsubscribe"] = "<%s>" % lien_ket_huy
+    m["List-Unsubscribe-Post"] = "List-Unsubscribe=One-Click"
+    m["Precedence"] = "bulk"
+    m.set_content(van_ban)
+    m.add_alternative(ban_html, subtype="html")
+    return m
+
+
+def gui_nhieu(thu_ds: list) -> list:
+    """Gửi nhiều thư trong MỘT phiên SMTP (nhanh hơn, ít bị Gmail chặn đăng nhập lặp). Trả danh sách True/False theo thứ tự; không bao giờ ném lỗi."""
+    kq = [False] * len(thu_ds)
+    cfg = _cau_hinh()
+    if not cfg or not thu_ds:
+        return kq
+    user, pw, ten = cfg
+    host, cong = os.environ.get("MAIL_SMTP_HOST", "smtp.gmail.com").strip(), int(os.environ.get("MAIL_SMTP_PORT", "465") or 465)
+    try:
+        s = smtplib.SMTP_SSL(host, cong, timeout=8, context=ssl.create_default_context()) if cong == 465 else smtplib.SMTP(host, cong, timeout=8)
+        try:
+            if cong == 465:
+                s.login(user, pw)
+            for i, m in enumerate(thu_ds):
+                try:
+                    m["From"] = "%s <%s>" % (ten.replace("\r", " ").replace("\n", " "), user)
+                    s.send_message(m)
+                    kq[i] = True
+                except Exception as e:  # noqa: BLE001
+                    log.warning("Không gửi được một thư quảng cáo (%s)", type(e).__name__)
+        finally:
+            try:
+                s.quit()
+            except Exception:  # noqa: BLE001
+                pass
+    except Exception as e:  # noqa: BLE001
+        log.warning("Không mở được phiên SMTP cho thư quảng cáo (%s)", type(e).__name__)
+    return kq

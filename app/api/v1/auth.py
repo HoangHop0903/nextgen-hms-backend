@@ -26,6 +26,11 @@ from app.schemas.schemas import GIOI_TINH, LoginRequest, LoginResponse, SDT as K
 
 from fastapi.security import OAuth2PasswordBearer
 
+def _thu_hoi_dong_y_quang_cao(db, ma_tk):
+    """Email của tài khoản bị đổi: sự đồng ý nhận thư quảng cáo gắn với ĐỊA CHỈ cũ nên bị thu hồi (chủ địa chỉ mới chưa từng đồng ý). Không commit."""
+    db.query(BenhNhan).filter(BenhNhan.MaTaiKhoan == ma_tk).update({"NhanQuangCao": False, "NgayDongYQuangCao": None})
+
+
 router = APIRouter()
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login")
 
@@ -154,6 +159,8 @@ def update_profile(req: UpdateProfileRequest, request: Request, db: Session = De
         email = _kiem_tra_email(req.email)
         if _email_da_dung(db, email, current_user.MaTaiKhoan):
             raise HTTPException(status_code=400, detail="Email đã được sử dụng bởi người khác")
+        if (current_user.Email or "").lower() != email.lower():
+            _thu_hoi_dong_y_quang_cao(db, current_user.MaTaiKhoan)   # đổi địa chỉ thì sự đồng ý nhận thư quảng cáo của địa chỉ cũ không còn hiệu lực
         current_user.Email = email
     if req.ho_ten or req.sdt or req.anh_dai_dien:
         ho_so = _ho_so_theo_vai_tro(db, current_user)

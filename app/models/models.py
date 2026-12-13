@@ -31,6 +31,8 @@ class BenhNhan(Base):
     TienSuDiUng = Column(String(255))
     AnhDaiDien = Column(String(255))
     TrangThai = Column(Boolean, nullable=False, server_default=text('true'))
+    NhanQuangCao = Column(Boolean, nullable=False, server_default=text('false'))   # đồng ý nhận thư quảng cáo (31_thu_quang_cao.sql)
+    NgayDongYQuangCao = Column(DateTime)
 
     taikhoan = relationship("TaiKhoan")
 
