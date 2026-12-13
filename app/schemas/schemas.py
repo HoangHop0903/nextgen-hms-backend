@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, StringConstraints
 SDT = Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^[0-9]{10,11}$")]
 CCCD = Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^[0-9]{12}$")]
 GIOI_TINH = ("Nam", "Nữ", "Khác")
-VAI_TRO = ("ADMIN", "BENHNHAN", "BACSI", "NHANVIEN")
+VAI_TRO = ("ADMIN", "BENHNHAN", "BACSI", "NHANVIEN", "CUUHO")
 
 
 class _Doc(BaseModel):

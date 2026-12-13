@@ -1,14 +1,15 @@
-"""Yêu cầu cấp cứu kiểu "gọi xe" (MÔ PHỎNG phục vụ đồ án, không thay thế số 115).
+"""Yêu cầu cấp cứu SOS điều ĐỘI CỨU HỘ (MÔ PHỎNG phục vụ đồ án, không thay thế số 115). Nguồn sự thật CSDL: sql/28 và sql/35.
 
   benh_nhan (/patient/emergency): gửi yêu cầu kèm vị trí, xem trạng thái (giao diện hỏi lại mỗi vài giây), hủy
-  bac_si    (/doctor/emergency) : bật/tắt "Trực cấp cứu" và gửi vị trí, xem lời mời, nhận / từ chối, cập nhật tiến trình
+  doi       (/rescue)           : đội cứu hộ bật/tắt "Sẵn sàng" và gửi vị trí xe, xem lời mời, nhận / từ chối, cập nhật tiến trình
+  quan_tri  (/admin/rescue)     : điều phối viên (admin) xem các ca và các đội trên bản đồ, giao ca bằng tay, thêm đội mới
 
-Điều phối KHÔNG cần tiến trình nền (máy chủ chạy dạng hàm theo yêu cầu): mỗi lần bệnh nhân hỏi trạng thái, máy chủ khóa dòng
-yêu cầu rồi BÁO CÙNG LÚC cho mọi bác sĩ đang trực trong 10 km (bác sĩ vào trực muộn được thêm ở lần hỏi sau). Mỗi bác sĩ thấy
-khoảng cách của mình; ai nhận TRƯỚC thì được ca, lời mời của những người còn lại tự hủy. Lời mời mở tối đa 240 giây.
+Điều phối KHÔNG cần tiến trình nền (máy chủ chạy dạng hàm theo yêu cầu): mỗi lần bệnh nhân hỏi trạng thái, máy chủ khóa dòng yêu cầu rồi
+MỜI ĐỘI SẴN SÀNG GẦN NHẤT (trong 10 km, chưa bận). Lời mời mở GIAY_MOI giây; đội từ chối hoặc không trả lời thì mời đội gần kế tiếp.
+Tổng thời gian tìm tối đa TONG_CHO_GIAY giây, hết thì KhongCoNguoi và giao diện gợi ý gọi 115. Admin có thể giao ca bằng tay bất cứ lúc nào.
 
-Riêng tư: lời mời chỉ cho bác sĩ thấy khoảng cách và mô tả; tên, số điện thoại, tọa độ bệnh nhân chỉ lộ SAU KHI bác sĩ nhận.
-Bệnh nhân chỉ thấy vị trí bác sĩ khi bác sĩ đã nhận và yêu cầu còn đang xử lý. Bác sĩ tắt trực thì tọa độ bị xóa."""
+Riêng tư: lời mời chỉ cho đội thấy khoảng cách và mô tả; tên, số điện thoại, tọa độ bệnh nhân chỉ lộ SAU KHI đội nhận (hoặc được admin giao).
+Bệnh nhân chỉ thấy vị trí xe khi đội đã nhận và ca còn đang xử lý. Đội tắt sẵn sàng thì tọa độ bị xóa."""
 import datetime
 import math
 from typing import Optional
@@ -18,26 +19,31 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.api.v1.doctor_portal import get_current_doctor
+from app.api.v1.admin_portal import _them_tai_khoan
 from app.api.v1.patient_portal import get_current_patient
 from app.core.database import get_db
 from app.core.gioi_han import GioiHan
 from app.core.tien_ich import bay_gio_vn, tao_ma
-from app.models.cap_cuu import BacSiTruc, LoiMoiCapCuu, YeuCauCapCuu
-from app.models.models import BacSi, BenhNhan, ChuyenKhoa
+from app.core.xac_thuc import lay_tai_khoan_hien_tai, oauth2_scheme, tai_khoan_tu_token
+from app.models.cap_cuu import DoiCuuHo, LoiMoiCapCuu, YeuCauCapCuu
+from app.models.models import BenhNhan, TaiKhoan
+from app.schemas.schemas import SDT as KieuSDT
 
 benh_nhan = APIRouter()
-bac_si = APIRouter()
+doi = APIRouter()
+quan_tri = APIRouter()
 
-DANG_XU_LY = ("TimBacSi", "DaNhan", "DangDen", "DaDen")
-DANG_LAM = ("DaNhan", "DangDen", "DaDen")
-TONG_CHO_GIAY = 240           # lời mời mở trong ngần này giây kể từ lúc bắt đầu tìm; quá thì KhongCoNguoi
-GIAY_VI_TRI_CU = 90           # vị trí bác sĩ cũ hơn mức này thì không được mời
-BAN_KINH_KM = 10.0            # chỉ báo cho bác sĩ trực trong vòng bán kính này (đường chim bay)
+DANG_XU_LY = ("TimBacSi", "DaNhan", "DangDen", "DaDen", "ChuyenVien")
+DANG_LAM = ("DaNhan", "DangDen", "DaDen", "ChuyenVien")
+TONG_CHO_GIAY = 240           # tổng thời gian tìm đội kể từ lúc bắt đầu tìm; quá thì KhongCoNguoi
+GIAY_MOI = 45                 # mỗi lời mời mở ngần này giây rồi chuyển sang đội kế
+GIAY_VI_TRI_CU = 90           # vị trí xe cũ hơn mức này thì không được mời
+BAN_KINH_KM = 10.0            # chỉ mời đội sẵn sàng trong vòng bán kính này (đường chim bay)
 TOC_DO_KMH, HE_SO_DUONG = 30.0, 1.4                  # ước lượng thời gian đến: đường chim bay x 1,4 ở 30 km/h
 GIOI_HAN_TAO = GioiHan(toi_da=3, cua_so_giay=10 * 60)       # theo bệnh nhân
-GIOI_HAN_VI_TRI = GioiHan(toi_da=40, cua_so_giay=60)        # theo bác sĩ (gửi vị trí mỗi ~10 giây)
-GIOI_HAN_DOI_TRUC = GioiHan(toi_da=20, cua_so_giay=10 * 60)  # theo bác sĩ
+GIOI_HAN_VI_TRI = GioiHan(toi_da=40, cua_so_giay=60)        # theo đội (gửi vị trí mỗi ~10 giây)
+GIOI_HAN_DOI_TRUC = GioiHan(toi_da=20, cua_so_giay=10 * 60)  # theo đội
+GIOI_HAN_TAO_DOI = GioiHan(toi_da=10, cua_so_giay=10 * 60)   # theo tài khoản admin
 
 
 def khoang_cach_km(v1: float, k1: float, v2: float, k2: float) -> float:
@@ -90,7 +96,7 @@ class TrucReq(BaseModel):
 
 class TienTrinhReq(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    TrangThai: str = Field(pattern="^(DangDen|DaDen|HoanThanh)$")
+    TrangThai: str = Field(pattern="^(DangDen|DaDen|ChuyenVien|HoanThanh)$")
     KetQua: Optional[str] = Field(default=None, max_length=800)
 
     @field_validator("KetQua")
@@ -99,6 +105,29 @@ class TienTrinhReq(BaseModel):
         v = _sach(v)
         if v and len(v) > 500:
             raise ValueError("Ghi chú tối đa 500 ký tự")
+        return v
+
+
+class GiaoCaReq(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    MaDoi: str = Field(min_length=1, max_length=10)
+
+
+class TaoDoiReq(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    TenDangNhap: str = Field(min_length=3, max_length=50)
+    MatKhau: str
+    Email: Optional[str] = Field(default=None, max_length=100)
+    TenDoi: str = Field(min_length=1, max_length=100)
+    BienSo: str = Field(min_length=1, max_length=20)
+    SDT: KieuSDT
+
+    @field_validator("TenDoi", "BienSo")
+    @classmethod
+    def chu(cls, v):
+        v = _sach(v)
+        if not v:
+            raise ValueError("Không được để trống")
         return v
 
 
@@ -115,65 +144,83 @@ def _het_han_loi_moi(db: Session, yc: YeuCauCapCuu, bay_gio) -> None:
 
 
 def dieu_phoi(db: Session, yc: YeuCauCapCuu) -> None:
-    """Gọi khi ĐÃ khóa dòng yêu cầu. Chỉ tác động khi yêu cầu còn ở TimBacSi. Người gọi tự commit."""
+    """Gọi khi ĐÃ khóa dòng yêu cầu. Chỉ tác động khi yêu cầu còn ở TimBacSi (nghĩa là đang tìm đội). Người gọi tự commit.
+    Mỗi lúc chỉ có MỘT lời mời mở; hết hạn hoặc bị từ chối thì mời đội sẵn sàng gần kế tiếp."""
     if yc.TrangThai != "TimBacSi":
         return
     bay_gio = bay_gio_vn()
+    # khóa các đội ứng viên TRƯỚC khi sửa bất kỳ lời mời nào (thứ tự: ca -> đội -> lời mời, cùng thứ tự với nhan/giao_ca) để không khóa chéo
+    cu = bay_gio - datetime.timedelta(seconds=GIAY_VI_TRI_CU)
+    ung_vien = (db.query(DoiCuuHo).join(TaiKhoan, TaiKhoan.MaTaiKhoan == DoiCuuHo.MaTaiKhoan)      # khóa dòng các đội ứng viên (thứ tự MaDoi, sau khóa ca) để không mời đội vừa nhận ca / vừa tắt sẵn sàng
+                .filter(DoiCuuHo.DangTruc.is_(True), DoiCuuHo.TrangThai.is_(True), TaiKhoan.TrangThai.is_(True),
+                        DoiCuuHo.ViDo.isnot(None), DoiCuuHo.KinhDo.isnot(None), DoiCuuHo.CapNhat >= cu)
+                .order_by(DoiCuuHo.MaDoi).populate_existing().with_for_update(of=DoiCuuHo).all())
     db.flush()                                                  # phiên không tự flush: đẩy các thay đổi trước đó (từ chối, trả ca) xuống trước khi truy vấn
     _het_han_loi_moi(db, yc, bay_gio)
     db.flush()
-    cho = (bay_gio - yc.BatDauTim).total_seconds()
-    if cho > TONG_CHO_GIAY:                                     # hết thời gian chờ: kết thúc, hủy cả lời mời còn mở
+    if (bay_gio - yc.BatDauTim).total_seconds() > TONG_CHO_GIAY:    # hết thời gian chờ: kết thúc, hủy cả lời mời còn mở
         yc.TrangThai, yc.NgayKetThuc = "KhongCoNguoi", bay_gio
         for lm in db.query(LoiMoiCapCuu).filter(LoiMoiCapCuu.MaYeuCau == yc.MaYeuCau, LoiMoiCapCuu.TrangThai == "ChoPhanHoi").all():
             lm.TrangThai = "Huy"
         return
-    cu = bay_gio - datetime.timedelta(seconds=GIAY_VI_TRI_CU)
-    ung_vien = (db.query(BacSiTruc).join(BacSi, BacSi.MaBacSi == BacSiTruc.MaBacSi)
-                .filter(BacSiTruc.DangTruc.is_(True), BacSi.TrangThai.is_(True), BacSiTruc.ViDo.isnot(None), BacSiTruc.KinhDo.isnot(None), BacSiTruc.CapNhat >= cu).all())
-    ban = {r[0] for r in db.query(YeuCauCapCuu.MaBacSi).filter(YeuCauCapCuu.TrangThai.in_(DANG_LAM), YeuCauCapCuu.MaBacSi.isnot(None)).all()}
-    da_co = {lm.MaBacSi: lm for lm in db.query(LoiMoiCapCuu).filter(LoiMoiCapCuu.MaYeuCau == yc.MaYeuCau).all()}
-    han = yc.BatDauTim + datetime.timedelta(seconds=TONG_CHO_GIAY)
-    for b in ung_vien:                                          # báo CÙNG LÚC cho mọi bác sĩ trực đủ điều kiện; bác sĩ vào trực muộn được thêm ở lần hỏi sau
-        if b.MaBacSi in ban:
+    han_tong = yc.BatDauTim + datetime.timedelta(seconds=TONG_CHO_GIAY)
+    if (han_tong - bay_gio).total_seconds() < 1:
+        return
+    dang_cho = False
+    for lm in db.query(LoiMoiCapCuu).filter(LoiMoiCapCuu.MaYeuCau == yc.MaYeuCau, LoiMoiCapCuu.MaDoi.isnot(None), LoiMoiCapCuu.TrangThai == "ChoPhanHoi").all():
+        d = db.get(DoiCuuHo, lm.MaDoi)
+        if d is not None and d.DangTruc:
+            dang_cho = True
+        else:
+            lm.TrangThai = "Huy"                                # đội vừa tắt sẵn sàng: không chờ đội đó nữa, mời đội kế ngay
+    if dang_cho:
+        return                                                  # đang chờ một đội trả lời
+    ban = {r[0] for r in db.query(YeuCauCapCuu.MaDoi).filter(YeuCauCapCuu.TrangThai.in_(DANG_LAM), YeuCauCapCuu.MaDoi.isnot(None)).all()}
+    da_co = {lm.MaDoi: lm for lm in db.query(LoiMoiCapCuu).filter(LoiMoiCapCuu.MaYeuCau == yc.MaYeuCau, LoiMoiCapCuu.MaDoi.isnot(None)).all()}
+    chon = []
+    for d in ung_vien:
+        if d.MaDoi in ban:
             continue
-        km = khoang_cach_km(yc.ViDo, yc.KinhDo, b.ViDo, b.KinhDo)
-        if km > BAN_KINH_KM:
+        lm = da_co.get(d.MaDoi)
+        if lm is not None and lm.TrangThai != "Huy":            # đã trả lời / hết hạn / từ chối thì không mời lại; "Huy" (đội đang bận ca khác lúc đó) thì mời lại được
             continue
-        lm = da_co.get(b.MaBacSi)
-        if lm is None:
-            db.add(LoiMoiCapCuu(MaLoiMoi=tao_ma("LM"), MaYeuCau=yc.MaYeuCau, MaBacSi=b.MaBacSi, KhoangCachKm=round(km, 2), TrangThai="ChoPhanHoi", NgayGui=bay_gio, HetHan=han))
-        elif lm.TrangThai == "Huy":                                # lời mời bị hủy vì bác sĩ khác nhận (rồi trả ca) hoặc vì mình đang bận ca khác: mở lại với hạn mới
-            lm.TrangThai, lm.KhoangCachKm, lm.NgayGui, lm.HetHan = "ChoPhanHoi", round(km, 2), bay_gio, han
-        elif lm.TrangThai == "ChoPhanHoi":
-            lm.KhoangCachKm = round(km, 2)                       # bác sĩ di chuyển: cập nhật khoảng cách; đã từ chối / hết hạn thì không mời lại
+        km = khoang_cach_km(yc.ViDo, yc.KinhDo, d.ViDo, d.KinhDo)
+        if km <= BAN_KINH_KM:
+            chon.append((km, d.MaDoi, lm))
+    if not chon:
+        return
+    km, ma_doi, lm = min(chon, key=lambda x: (x[0], x[1]))
+    han = min(bay_gio + datetime.timedelta(seconds=GIAY_MOI), han_tong)
+    if lm is None:
+        db.add(LoiMoiCapCuu(MaLoiMoi=tao_ma("LM"), MaYeuCau=yc.MaYeuCau, MaDoi=ma_doi, KhoangCachKm=round(km, 2), TrangThai="ChoPhanHoi", NgayGui=bay_gio, HetHan=han))
+    else:
+        lm.TrangThai, lm.KhoangCachKm, lm.NgayGui, lm.HetHan = "ChoPhanHoi", round(km, 2), bay_gio, han
 
 
 # ====================================================================== Hiển thị
 def _trang_thai_cho_benh_nhan(db: Session, yc: YeuCauCapCuu) -> dict:
     bay_gio = bay_gio_vn()
     kq = {"ma": yc.MaYeuCau, "trangThai": yc.TrangThai, "moTa": yc.MoTa, "viTri": {"viDo": yc.ViDo, "kinhDo": yc.KinhDo, "doChinhXac": yc.DoChinhXac},
-          "ngayTao": yc.NgayTao, "giayDaCho": int((bay_gio - yc.BatDauTim).total_seconds()), "tongChoGiay": TONG_CHO_GIAY, "bacSi": None, "dangMoi": None}
+          "ngayTao": yc.NgayTao, "giayDaCho": int((bay_gio - yc.BatDauTim).total_seconds()), "tongChoGiay": TONG_CHO_GIAY, "doi": None, "dangMoi": None}
     if yc.TrangThai == "TimBacSi":
-        ds = [r[0] for r in db.query(LoiMoiCapCuu.KhoangCachKm).filter(LoiMoiCapCuu.MaYeuCau == yc.MaYeuCau, LoiMoiCapCuu.TrangThai == "ChoPhanHoi", LoiMoiCapCuu.HetHan > bay_gio).all()]
-        kq["dangMoi"] = {"soBacSi": len(ds), "gannhatKm": round(min(ds), 1) if ds else None}   # chỉ số lượng và khoảng cách gần nhất, không lộ tên bác sĩ
-    elif yc.MaBacSi and yc.TrangThai in DANG_LAM:
-        b = db.query(BacSi).filter(BacSi.MaBacSi == yc.MaBacSi).first()
-        t = db.query(BacSiTruc).filter(BacSiTruc.MaBacSi == yc.MaBacSi).first()
-        kh = db.query(ChuyenKhoa.TenChuyenKhoa).filter(ChuyenKhoa.MaChuyenKhoa == b.MaChuyenKhoa).scalar() if b else None
-        vt = {"viDo": t.ViDo, "kinhDo": t.KinhDo, "capNhat": t.CapNhat} if t and t.ViDo is not None and t.KinhDo is not None else None
-        km = khoang_cach_km(yc.ViDo, yc.KinhDo, t.ViDo, t.KinhDo) if vt else None
-        kq["bacSi"] = {"hoTen": b.HoTen, "hocVi": b.HocVi, "sdt": b.SDT, "chuyenKhoa": kh, "viTri": vt, "khoangCachKm": round(km, 2) if km is not None else None,
-                       "etaPhut": eta_phut(km) if km is not None and yc.TrangThai != "DaDen" else None}
+        ds = db.query(LoiMoiCapCuu).filter(LoiMoiCapCuu.MaYeuCau == yc.MaYeuCau, LoiMoiCapCuu.MaDoi.isnot(None)).all()
+        mo = [lm for lm in ds if lm.TrangThai == "ChoPhanHoi" and lm.HetHan > bay_gio]
+        kq["dangMoi"] = {"daMoi": len(ds), "dangCho": bool(mo), "gannhatKm": round(mo[0].KhoangCachKm, 1) if mo else None}   # không lộ tên đội đang được hỏi
+    elif yc.MaDoi and yc.TrangThai in DANG_LAM:
+        d = db.query(DoiCuuHo).filter(DoiCuuHo.MaDoi == yc.MaDoi).first()
+        vt = {"viDo": d.ViDo, "kinhDo": d.KinhDo, "capNhat": d.CapNhat} if d and d.ViDo is not None and d.KinhDo is not None else None
+        km = khoang_cach_km(yc.ViDo, yc.KinhDo, d.ViDo, d.KinhDo) if vt else None
+        kq["doi"] = {"tenDoi": d.TenDoi, "bienSo": d.BienSo, "sdt": d.SDT, "viTri": vt, "khoangCachKm": round(km, 2) if km is not None else None,
+                     "etaPhut": eta_phut(km) if km is not None and yc.TrangThai in ("DaNhan", "DangDen") else None}
     return kq
 
 
-def _nhiem_vu_cho_bac_si(db: Session, yc: YeuCauCapCuu) -> dict:
+def _nhiem_vu_cho_doi(db: Session, yc: YeuCauCapCuu) -> dict:
     bn = db.query(BenhNhan).filter(BenhNhan.MaBenhNhan == yc.MaBenhNhan).first()
-    t = db.query(BacSiTruc).filter(BacSiTruc.MaBacSi == yc.MaBacSi).first()
-    km = khoang_cach_km(yc.ViDo, yc.KinhDo, t.ViDo, t.KinhDo) if t and t.ViDo is not None and t.KinhDo is not None else None
+    d = db.query(DoiCuuHo).filter(DoiCuuHo.MaDoi == yc.MaDoi).first()
+    km = khoang_cach_km(yc.ViDo, yc.KinhDo, d.ViDo, d.KinhDo) if d and d.ViDo is not None and d.KinhDo is not None else None
     return {"ma": yc.MaYeuCau, "trangThai": yc.TrangThai, "moTa": yc.MoTa, "ngayNhan": yc.NgayNhan, "khoangCachKm": round(km, 2) if km is not None else None,
-            "etaPhut": eta_phut(km) if km is not None and yc.TrangThai != "DaDen" else None,
+            "etaPhut": eta_phut(km) if km is not None and yc.TrangThai in ("DaNhan", "DangDen") else None,
             "viTri": {"viDo": yc.ViDo, "kinhDo": yc.KinhDo, "doChinhXac": yc.DoChinhXac},
             "benhNhan": {"hoTen": bn.HoTen, "sdt": bn.SDT, "gioiTinh": bn.GioiTinh, "ngaySinh": bn.NgaySinh, "tienSuDiUng": bn.TienSuDiUng}}
 
@@ -233,70 +280,80 @@ def huy_yeu_cau(ma: str, patient: BenhNhan = Depends(get_current_patient), db: S
     if yc.TrangThai not in DANG_XU_LY:
         db.rollback()
         raise HTTPException(status_code=409, detail="Yêu cầu này đã kết thúc")
-    yc.TrangThai, yc.MaBacSi, yc.NgayKetThuc = "Huy", None, bay_gio_vn()   # CHECK ck_yccc_bs: chỉ ca đang/đã có bác sĩ mới giữ MaBacSi
+    yc.TrangThai, yc.NgayKetThuc = "Huy", bay_gio_vn()   # giữ MaDoi (nếu có) để tra cứu lịch sử; bệnh nhân không còn thấy đội vì chỉ hiện khi ca đang làm
     for lm in db.query(LoiMoiCapCuu).filter(LoiMoiCapCuu.MaYeuCau == ma, LoiMoiCapCuu.TrangThai == "ChoPhanHoi").all():
         lm.TrangThai = "Huy"
     db.commit()
     return _trang_thai_cho_benh_nhan(db, yc)
 
 
-# ====================================================================== Bác sĩ
-def _dat_truc(db: Session, bs: BacSi) -> BacSiTruc:
-    t = db.query(BacSiTruc).filter(BacSiTruc.MaBacSi == bs.MaBacSi).with_for_update().first()
-    if not t:
-        t = BacSiTruc(MaBacSi=bs.MaBacSi, DangTruc=False, CapNhat=bay_gio_vn())
-        db.add(t)
-        db.flush()
-    return t
+# ====================================================================== Đội cứu hộ
+def get_current_rescue(token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)) -> DoiCuuHo:
+    tk = tai_khoan_tu_token(token, db)
+    if (tk.VaiTro or "").upper() != "CUUHO":
+        raise HTTPException(status_code=403, detail="Chỉ tài khoản đội cứu hộ mới dùng được chức năng này")
+    d = db.query(DoiCuuHo).filter(DoiCuuHo.MaTaiKhoan == tk.MaTaiKhoan).first()
+    if not d:
+        raise HTTPException(status_code=404, detail="Không tìm thấy hồ sơ đội cứu hộ")
+    if not d.TrangThai:
+        raise HTTPException(status_code=403, detail="Đội cứu hộ đã bị khóa")
+    return d
 
 
-@bac_si.put("/duty")
-def doi_truc(req: TrucReq, bs: BacSi = Depends(get_current_doctor), db: Session = Depends(get_db)):
-    GIOI_HAN_DOI_TRUC.chan_neu_vuot(bs.MaBacSi); GIOI_HAN_DOI_TRUC.ghi(bs.MaBacSi)
-    t = _dat_truc(db, bs)
+def _dat_truc(db: Session, d: DoiCuuHo) -> DoiCuuHo:
+    return db.query(DoiCuuHo).filter(DoiCuuHo.MaDoi == d.MaDoi).populate_existing().with_for_update().first()
+
+
+@doi.get("/me")
+def thong_tin_doi(d: DoiCuuHo = Depends(get_current_rescue), db: Session = Depends(get_db)):
+    tk = db.get(TaiKhoan, d.MaTaiKhoan)
+    return {"MaDoi": d.MaDoi, "HoTen": d.TenDoi, "TenDoi": d.TenDoi, "BienSo": d.BienSo, "SDT": d.SDT, "Email": tk.Email if tk else None, "AnhDaiDien": None}
+
+
+@doi.put("/duty")
+def doi_truc(req: TrucReq, d: DoiCuuHo = Depends(get_current_rescue), db: Session = Depends(get_db)):
+    GIOI_HAN_DOI_TRUC.chan_neu_vuot(d.MaDoi); GIOI_HAN_DOI_TRUC.ghi(d.MaDoi)
+    t = _dat_truc(db, d)
     if req.DangTruc:
         if req.ViDo is None or req.KinhDo is None:
             db.rollback()
-            raise HTTPException(status_code=422, detail="Cần vị trí hiện tại để bật trực cấp cứu")
+            raise HTTPException(status_code=422, detail="Cần vị trí hiện tại của xe để bật sẵn sàng")
         t.DangTruc, t.ViDo, t.KinhDo, t.DoChinhXac, t.CapNhat = True, req.ViDo, req.KinhDo, req.DoChinhXac, bay_gio_vn()
     else:
-        if db.query(YeuCauCapCuu).filter(YeuCauCapCuu.MaBacSi == bs.MaBacSi, YeuCauCapCuu.TrangThai.in_(DANG_LAM)).first():
+        if db.query(YeuCauCapCuu).filter(YeuCauCapCuu.MaDoi == d.MaDoi, YeuCauCapCuu.TrangThai.in_(DANG_LAM)).first():
             db.rollback()
-            raise HTTPException(status_code=409, detail="Bạn đang nhận một ca cấp cứu, hãy kết thúc ca trước khi tắt trực")
-        t.DangTruc, t.ViDo, t.KinhDo, t.DoChinhXac, t.CapNhat = False, None, None, None, bay_gio_vn()
-        for lm in db.query(LoiMoiCapCuu).filter(LoiMoiCapCuu.MaBacSi == bs.MaBacSi, LoiMoiCapCuu.TrangThai == "ChoPhanHoi").all():
-            lm.TrangThai = "TuChoi"
+            raise HTTPException(status_code=409, detail="Đội đang nhận một ca cấp cứu, hãy kết thúc ca trước khi tắt sẵn sàng")
+        t.DangTruc, t.ViDo, t.KinhDo, t.DoChinhXac, t.CapNhat = False, None, None, None, bay_gio_vn()   # không đụng tới lời mời ở đây (tránh khóa chéo với điều phối); điều phối tự đóng lời mời của đội không còn sẵn sàng
     db.commit()
     return {"dangTruc": t.DangTruc}
 
 
-@bac_si.post("/location")
-def gui_vi_tri(req: ViTri, bs: BacSi = Depends(get_current_doctor), db: Session = Depends(get_db)):
-    GIOI_HAN_VI_TRI.chan_neu_vuot(bs.MaBacSi); GIOI_HAN_VI_TRI.ghi(bs.MaBacSi)
-    t = _dat_truc(db, bs)
+@doi.post("/location")
+def gui_vi_tri(req: ViTri, d: DoiCuuHo = Depends(get_current_rescue), db: Session = Depends(get_db)):
+    GIOI_HAN_VI_TRI.chan_neu_vuot(d.MaDoi); GIOI_HAN_VI_TRI.ghi(d.MaDoi)
+    t = _dat_truc(db, d)
     if not t.DangTruc:
         db.rollback()
-        raise HTTPException(status_code=409, detail="Bạn chưa bật trực cấp cứu")
+        raise HTTPException(status_code=409, detail="Đội chưa bật sẵn sàng")
     t.ViDo, t.KinhDo, t.DoChinhXac, t.CapNhat = req.ViDo, req.KinhDo, req.DoChinhXac, bay_gio_vn()
     db.commit()
     return {"ok": True}
 
 
-@bac_si.get("/state")
-def trang_thai_bac_si(bs: BacSi = Depends(get_current_doctor), db: Session = Depends(get_db)):
+@doi.get("/state")
+def trang_thai_doi(d: DoiCuuHo = Depends(get_current_rescue), db: Session = Depends(get_db)):
     bay_gio = bay_gio_vn()
-    t = db.query(BacSiTruc).filter(BacSiTruc.MaBacSi == bs.MaBacSi).first()
-    moi = (db.query(LoiMoiCapCuu, YeuCauCapCuu).join(YeuCauCapCuu, YeuCauCapCuu.MaYeuCau == LoiMoiCapCuu.MaYeuCau)
-           .filter(LoiMoiCapCuu.MaBacSi == bs.MaBacSi, LoiMoiCapCuu.TrangThai == "ChoPhanHoi", LoiMoiCapCuu.HetHan > bay_gio, YeuCauCapCuu.TrangThai == "TimBacSi").all())
-    nv = db.query(YeuCauCapCuu).filter(YeuCauCapCuu.MaBacSi == bs.MaBacSi, YeuCauCapCuu.TrangThai.in_(DANG_LAM)).first()
-    return {"dangTruc": bool(t and t.DangTruc), "capNhat": t.CapNhat if t else None,
-            "loiMoi": [{"ma": lm.MaLoiMoi, "khoangCachKm": round(lm.KhoangCachKm, 1), "moTa": yc.MoTa, "conLaiGiay": max(0, int((lm.HetHan - bay_gio).total_seconds())), "tongGiay": TONG_CHO_GIAY}
-                for lm, yc in sorted(moi, key=lambda x: x[0].KhoangCachKm)],
-            "nhiemVu": _nhiem_vu_cho_bac_si(db, nv) if nv else None}
+    moi = [] if not d.DangTruc else (db.query(LoiMoiCapCuu, YeuCauCapCuu).join(YeuCauCapCuu, YeuCauCapCuu.MaYeuCau == LoiMoiCapCuu.MaYeuCau)
+           .filter(LoiMoiCapCuu.MaDoi == d.MaDoi, LoiMoiCapCuu.TrangThai == "ChoPhanHoi", LoiMoiCapCuu.HetHan > bay_gio, YeuCauCapCuu.TrangThai == "TimBacSi").all())
+    nv = db.query(YeuCauCapCuu).filter(YeuCauCapCuu.MaDoi == d.MaDoi, YeuCauCapCuu.TrangThai.in_(DANG_LAM)).first()
+    return {"dangTruc": bool(d.DangTruc), "capNhat": d.CapNhat, "tenDoi": d.TenDoi, "bienSo": d.BienSo,
+            "loiMoi": [{"ma": lm.MaLoiMoi, "khoangCachKm": round(lm.KhoangCachKm, 1), "moTa": yc.MoTa, "conLaiGiay": max(0, int((lm.HetHan - bay_gio).total_seconds())), "tongGiay": GIAY_MOI}
+                       for lm, yc in sorted(moi, key=lambda x: x[0].KhoangCachKm)],
+            "nhiemVu": _nhiem_vu_cho_doi(db, nv) if nv else None}
 
 
-def _loi_moi_cua_toi(db: Session, bs: BacSi, ma: str):
-    lm = db.query(LoiMoiCapCuu).filter(LoiMoiCapCuu.MaLoiMoi == ma, LoiMoiCapCuu.MaBacSi == bs.MaBacSi).first()
+def _loi_moi_cua_toi(db: Session, d: DoiCuuHo, ma: str):
+    lm = db.query(LoiMoiCapCuu).filter(LoiMoiCapCuu.MaLoiMoi == ma, LoiMoiCapCuu.MaDoi == d.MaDoi).first()
     if not lm:
         raise HTTPException(status_code=404, detail="Không tìm thấy lời mời")
     yc = _khoa_yeu_cau(db, lm.MaYeuCau)         # khóa yêu cầu trước, rồi đọc lại lời mời trong khóa
@@ -304,76 +361,178 @@ def _loi_moi_cua_toi(db: Session, bs: BacSi, ma: str):
     return lm, yc
 
 
-@bac_si.post("/invitations/{ma}/accept")
-def nhan(ma: str, bs: BacSi = Depends(get_current_doctor), db: Session = Depends(get_db)):
-    lm, yc = _loi_moi_cua_toi(db, bs, ma)
+def _nhan_ca(db: Session, yc: YeuCauCapCuu, ma_doi: str, lm: Optional[LoiMoiCapCuu], bay_gio) -> None:
+    """Gán ca cho đội (chưa commit): đóng các lời mời khác của ca này và các lời mời khác của đội (tạm ẩn)."""
+    if lm is not None:
+        lm.TrangThai = "ChapNhan"
+    yc.TrangThai, yc.MaDoi, yc.NgayNhan = "DaNhan", ma_doi, bay_gio
+    for khac in db.query(LoiMoiCapCuu).filter(LoiMoiCapCuu.MaYeuCau == yc.MaYeuCau, LoiMoiCapCuu.TrangThai == "ChoPhanHoi").all():
+        if lm is None or khac.MaLoiMoi != lm.MaLoiMoi:
+            khac.TrangThai = "Huy"
+    for khac in db.query(LoiMoiCapCuu).filter(LoiMoiCapCuu.MaDoi == ma_doi, LoiMoiCapCuu.TrangThai == "ChoPhanHoi").all():
+        if lm is None or khac.MaLoiMoi != lm.MaLoiMoi:
+            khac.TrangThai = "Huy"                  # đang bận ca này thì các lời mời khác tạm ẩn (mở lại nếu ca kia còn tìm khi đội rảnh)
+
+
+@doi.post("/invitations/{ma}/accept")
+def nhan(ma: str, d: DoiCuuHo = Depends(get_current_rescue), db: Session = Depends(get_db)):
+    lm, yc = _loi_moi_cua_toi(db, d, ma)
     bay_gio = bay_gio_vn()
     if lm.TrangThai != "ChoPhanHoi" or lm.HetHan <= bay_gio or yc.TrangThai != "TimBacSi":
         db.rollback()
-        raise HTTPException(status_code=409, detail="Lời mời đã hết hạn hoặc ca này đã có người khác nhận")
-    t = db.query(BacSiTruc).filter(BacSiTruc.MaBacSi == bs.MaBacSi).first()
-    if not t or not t.DangTruc:
+        raise HTTPException(status_code=409, detail="Lời mời đã hết hạn hoặc ca này đã có đội khác nhận")
+    t = _dat_truc(db, d)
+    if not t.DangTruc:
         db.rollback()
-        raise HTTPException(status_code=409, detail="Bạn chưa bật trực cấp cứu")
-    lm.TrangThai = "ChapNhan"
-    yc.TrangThai, yc.MaBacSi, yc.NgayNhan = "DaNhan", bs.MaBacSi, bay_gio
-    for khac in db.query(LoiMoiCapCuu).filter(LoiMoiCapCuu.MaYeuCau == yc.MaYeuCau, LoiMoiCapCuu.TrangThai == "ChoPhanHoi", LoiMoiCapCuu.MaLoiMoi != lm.MaLoiMoi).all():
-        khac.TrangThai = "Huy"
-    for khac in db.query(LoiMoiCapCuu).filter(LoiMoiCapCuu.MaBacSi == bs.MaBacSi, LoiMoiCapCuu.TrangThai == "ChoPhanHoi", LoiMoiCapCuu.MaLoiMoi != lm.MaLoiMoi).all():
-        khac.TrangThai = "Huy"                  # đang bận ca này thì các lời mời khác tạm ẩn (mở lại nếu ca kia còn mở khi bác sĩ rảnh)
+        raise HTTPException(status_code=409, detail="Đội chưa bật sẵn sàng")
+    _nhan_ca(db, yc, d.MaDoi, lm, bay_gio)
     try:
         db.commit()
     except IntegrityError:
         db.rollback()
-        raise HTTPException(status_code=409, detail="Bạn đang nhận một ca cấp cứu khác")
-    return _nhiem_vu_cho_bac_si(db, yc)
+        raise HTTPException(status_code=409, detail="Đội đang nhận một ca cấp cứu khác")
+    return _nhiem_vu_cho_doi(db, yc)
 
 
-@bac_si.post("/invitations/{ma}/decline")
-def tu_choi(ma: str, bs: BacSi = Depends(get_current_doctor), db: Session = Depends(get_db)):
-    lm, yc = _loi_moi_cua_toi(db, bs, ma)
+@doi.post("/invitations/{ma}/decline")
+def tu_choi(ma: str, d: DoiCuuHo = Depends(get_current_rescue), db: Session = Depends(get_db)):
+    lm, yc = _loi_moi_cua_toi(db, d, ma)
     if lm.TrangThai == "ChoPhanHoi":
         lm.TrangThai = "TuChoi"
     db.commit()
     return {"ok": True}
 
 
-def _ca_cua_toi(db: Session, bs: BacSi, ma: str) -> YeuCauCapCuu:
+def _ca_cua_toi(db: Session, d: DoiCuuHo, ma: str) -> YeuCauCapCuu:
     yc = _khoa_yeu_cau(db, ma)
-    if not yc or yc.MaBacSi != bs.MaBacSi or yc.TrangThai not in DANG_LAM:
+    if not yc or yc.MaDoi != d.MaDoi or yc.TrangThai not in DANG_LAM:
         db.rollback()
         raise HTTPException(status_code=404, detail="Không tìm thấy ca cấp cứu đang nhận")
     return yc
 
 
-_BUOC_TIEP = {"DaNhan": "DangDen", "DangDen": "DaDen", "DaDen": "HoanThanh"}
+_BUOC_TIEP = {"DaNhan": ("DangDen",), "DangDen": ("DaDen",), "DaDen": ("ChuyenVien", "HoanThanh"), "ChuyenVien": ("HoanThanh",)}
 
 
-@bac_si.put("/{ma}/status")
-def tien_trinh(ma: str, req: TienTrinhReq, bs: BacSi = Depends(get_current_doctor), db: Session = Depends(get_db)):
-    yc = _ca_cua_toi(db, bs, ma)
-    if _BUOC_TIEP.get(yc.TrangThai) != req.TrangThai:
+@doi.put("/{ma}/status")
+def tien_trinh(ma: str, req: TienTrinhReq, d: DoiCuuHo = Depends(get_current_rescue), db: Session = Depends(get_db)):
+    yc = _ca_cua_toi(db, d, ma)
+    if req.TrangThai not in _BUOC_TIEP.get(yc.TrangThai, ()):
         db.rollback()
-        raise HTTPException(status_code=409, detail="Chưa thể chuyển sang bước này, hãy làm đúng thứ tự: đang đến, đã đến, hoàn thành")
+        raise HTTPException(status_code=409, detail="Chưa thể chuyển sang bước này, hãy làm đúng thứ tự: đang đến, đã đến, chuyển viện (nếu cần), hoàn thành")
     yc.TrangThai = req.TrangThai
     if req.TrangThai == "HoanThanh":
         yc.NgayKetThuc, yc.KetQua = bay_gio_vn(), req.KetQua
     db.commit()
-    return _nhiem_vu_cho_bac_si(db, yc)
+    return _nhiem_vu_cho_doi(db, yc)
 
 
-@bac_si.post("/{ma}/release")
-def tra_ca(ma: str, bs: BacSi = Depends(get_current_doctor), db: Session = Depends(get_db)):
-    """Bác sĩ không đi được nữa: trả ca về hàng chờ để mời người khác (không mời lại chính mình)."""
-    yc = _ca_cua_toi(db, bs, ma)
-    if yc.TrangThai == "DaDen":
+@doi.post("/{ma}/release")
+def tra_ca(ma: str, d: DoiCuuHo = Depends(get_current_rescue), db: Session = Depends(get_db)):
+    """Đội không đi được nữa: trả ca về hàng chờ để mời đội khác (không mời lại chính đội này)."""
+    yc = _ca_cua_toi(db, d, ma)
+    if yc.TrangThai not in ("DaNhan", "DangDen"):
         db.rollback()
-        raise HTTPException(status_code=409, detail="Bạn đã đến nơi, hãy hoàn thành ca thay vì trả ca")
-    lm = db.query(LoiMoiCapCuu).filter(LoiMoiCapCuu.MaYeuCau == ma, LoiMoiCapCuu.MaBacSi == bs.MaBacSi).first()
+        raise HTTPException(status_code=409, detail="Đội đã đến nơi, hãy hoàn thành ca thay vì trả ca")
+    lm = db.query(LoiMoiCapCuu).filter(LoiMoiCapCuu.MaYeuCau == ma, LoiMoiCapCuu.MaDoi == d.MaDoi).first()
     if lm:
         lm.TrangThai = "TuChoi"
-    yc.TrangThai, yc.MaBacSi, yc.NgayNhan, yc.BatDauTim = "TimBacSi", None, None, bay_gio_vn()   # tìm lại từ đầu, không tính thời gian đã chờ trước đó
+    yc.TrangThai, yc.MaDoi, yc.NgayNhan, yc.BatDauTim = "TimBacSi", None, None, bay_gio_vn()   # tìm lại từ đầu, không tính thời gian đã chờ trước đó
     db.flush()
     dieu_phoi(db, yc)
     db.commit()
     return {"ok": True}
+
+
+# ====================================================================== Điều phối viên (admin)
+@quan_tri.get("/overview")
+def tong_quan(db: Session = Depends(get_db)):
+    """Các đội, các ca đang xử lý (kèm tên bệnh nhân vì admin được phép xem) và vài ca mới kết thúc. Mỗi lần hỏi chạy điều phối cho các ca đang tìm đội."""
+    for ma in [r[0] for r in db.query(YeuCauCapCuu.MaYeuCau).filter(YeuCauCapCuu.TrangThai == "TimBacSi").all()]:
+        yc = _khoa_yeu_cau(db, ma)
+        dieu_phoi(db, yc)
+        db.commit()
+    bay_gio = bay_gio_vn()
+    ten_doi = {x.MaDoi: x for x in db.query(DoiCuuHo).all()}
+    ban = {r[0]: r[1] for r in db.query(YeuCauCapCuu.MaDoi, YeuCauCapCuu.MaYeuCau).filter(YeuCauCapCuu.TrangThai.in_(DANG_LAM), YeuCauCapCuu.MaDoi.isnot(None)).all()}
+    cu = bay_gio - datetime.timedelta(seconds=GIAY_VI_TRI_CU)
+
+    def ca(yc):
+        bn = db.query(BenhNhan).filter(BenhNhan.MaBenhNhan == yc.MaBenhNhan).first()
+        d = ten_doi.get(yc.MaDoi)
+        return {"ma": yc.MaYeuCau, "trangThai": yc.TrangThai, "moTa": yc.MoTa, "benhNhan": {"hoTen": bn.HoTen, "sdt": bn.SDT} if bn else None,
+                "viTri": {"viDo": yc.ViDo, "kinhDo": yc.KinhDo}, "ngayTao": yc.NgayTao, "ngayKetThuc": yc.NgayKetThuc, "ketQua": yc.KetQua,
+                "giayDaCho": int((bay_gio - yc.BatDauTim).total_seconds()), "tongChoGiay": TONG_CHO_GIAY,
+                "doi": {"maDoi": d.MaDoi, "tenDoi": d.TenDoi, "bienSo": d.BienSo, "sdt": d.SDT} if d else None}
+    dang = db.query(YeuCauCapCuu).filter(YeuCauCapCuu.TrangThai.in_(DANG_XU_LY)).order_by(YeuCauCapCuu.NgayTao).all()
+    gan = db.query(YeuCauCapCuu).filter(YeuCauCapCuu.TrangThai.notin_(DANG_XU_LY)).order_by(YeuCauCapCuu.NgayTao.desc()).limit(8).all()
+    return {"doi": [{"maDoi": d.MaDoi, "tenDoi": d.TenDoi, "bienSo": d.BienSo, "sdt": d.SDT, "dangTruc": bool(d.DangTruc), "khoa": not d.TrangThai,
+                     "viTri": {"viDo": d.ViDo, "kinhDo": d.KinhDo} if d.DangTruc and d.ViDo is not None else None, "viTriCu": bool(d.DangTruc and d.CapNhat < cu),
+                     "dangLamCa": ban.get(d.MaDoi)} for d in sorted(ten_doi.values(), key=lambda x: x.MaDoi)],
+            "dangXuLy": [ca(y) for y in dang], "gan": [ca(y) for y in gan]}
+
+
+@quan_tri.post("/requests/{ma}/assign")
+def giao_ca(ma: str, req: GiaoCaReq, db: Session = Depends(get_db)):
+    """Điều phối viên giao ca đang tìm đội cho một đội sẵn sàng (không cần chờ lời mời)."""
+    yc = _khoa_yeu_cau(db, ma)
+    if not yc:
+        db.rollback()
+        raise HTTPException(status_code=404, detail="Không tìm thấy yêu cầu cấp cứu")
+    bay_gio = bay_gio_vn()
+    d = db.query(DoiCuuHo).filter(DoiCuuHo.MaDoi == req.MaDoi).populate_existing().with_for_update().first()
+    tk = db.get(TaiKhoan, d.MaTaiKhoan) if d else None
+    if not d or not d.TrangThai or not tk or not tk.TrangThai:
+        db.rollback()
+        raise HTTPException(status_code=404, detail="Không tìm thấy đội cứu hộ đang hoạt động")
+    if yc.TrangThai != "TimBacSi":
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Ca này không còn ở trạng thái tìm đội")
+    if not d.DangTruc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Đội này chưa bật sẵn sàng")
+    lm = db.query(LoiMoiCapCuu).filter(LoiMoiCapCuu.MaYeuCau == ma, LoiMoiCapCuu.MaDoi == d.MaDoi).first()
+    if lm is None:
+        km = khoang_cach_km(yc.ViDo, yc.KinhDo, d.ViDo, d.KinhDo) if d.ViDo is not None and d.KinhDo is not None else 0.0
+        lm = LoiMoiCapCuu(MaLoiMoi=tao_ma("LM"), MaYeuCau=ma, MaDoi=d.MaDoi, KhoangCachKm=round(km, 2), TrangThai="ChoPhanHoi", NgayGui=bay_gio, HetHan=bay_gio)
+        db.add(lm)
+        db.flush()
+    _nhan_ca(db, yc, d.MaDoi, lm, bay_gio)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Đội này đang nhận một ca cấp cứu khác")
+    return {"ok": True}
+
+
+@quan_tri.post("/requests/{ma}/reclaim")
+def thu_hoi_ca(ma: str, db: Session = Depends(get_db)):
+    """Điều phối viên thu hồi ca đang giao cho một đội (đội mất liên lạc, tài khoản bị khóa...): ca về hàng chờ để mời đội khác, đội cũ không bị mời lại."""
+    yc = _khoa_yeu_cau(db, ma)
+    if not yc or yc.TrangThai not in ("DaNhan", "DangDen") or not yc.MaDoi:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Chỉ thu hồi được ca mà đội mới nhận hoặc đang trên đường đến")
+    lm = db.query(LoiMoiCapCuu).filter(LoiMoiCapCuu.MaYeuCau == ma, LoiMoiCapCuu.MaDoi == yc.MaDoi).first()
+    if lm:
+        lm.TrangThai = "TuChoi"
+    yc.TrangThai, yc.MaDoi, yc.NgayNhan, yc.BatDauTim = "TimBacSi", None, None, bay_gio_vn()
+    db.flush()
+    dieu_phoi(db, yc)
+    db.commit()
+    return {"ok": True}
+
+
+@quan_tri.post("/teams")
+def tao_doi(req: TaoDoiReq, tk_admin: TaiKhoan = Depends(lay_tai_khoan_hien_tai), db: Session = Depends(get_db)):
+    """Tạo đội cứu hộ mới kèm MỘT tài khoản dùng chung (vai trò CUUHO)."""
+    GIOI_HAN_TAO_DOI.chan_neu_vuot(tk_admin.MaTaiKhoan); GIOI_HAN_TAO_DOI.ghi(tk_admin.MaTaiKhoan)
+    ma_tk = _them_tai_khoan(db, req.TenDangNhap, req.MatKhau, req.Email, "CUUHO")
+    ma = tao_ma("DC")
+    db.add(DoiCuuHo(MaDoi=ma, MaTaiKhoan=ma_tk, TenDoi=req.TenDoi, BienSo=req.BienSo, SDT=req.SDT))
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Biển số xe đã có đội khác sử dụng")
+    return {"MaDoi": ma, "MaTaiKhoan": ma_tk}

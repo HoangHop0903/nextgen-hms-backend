@@ -21,6 +21,7 @@ from app.core.security import get_password_hash, kiem_tra_mat_khau, lam_cham_gia
 MAT_KHAU_GOOGLE = "google_oauth"  # giá trị đánh dấu tài khoản do Google tạo, chưa tự đặt mật khẩu
 from app.core.tien_ich import bay_gio_vn, tao_ma
 from app.core.xac_thuc import tai_khoan_tu_token, tao_token
+from app.models.cap_cuu import DoiCuuHo
 from app.models.models import BacSi, BenhNhan, NhanVien, TaiKhoan
 from app.schemas.schemas import GIOI_TINH, LoginRequest, LoginResponse, SDT as KieuSDT
 
@@ -100,6 +101,8 @@ async def upload_avatar(request: Request, file: UploadFile = File(...), tk: TaiK
     duoi = _loai_anh(du_lieu)
     if not duoi:
         raise HTTPException(status_code=415, detail="Chỉ nhận ảnh JPG, PNG hoặc WEBP")
+    if (tk.VaiTro or "").strip().upper() == "CUUHO":
+        raise HTTPException(status_code=403, detail="Tài khoản đội cứu hộ không có ảnh đại diện")
     # bác sĩ, nhân viên, bệnh nhân: lưu bền trong CSDL (tối đa 400 KB; trình duyệt tự thu nhỏ); quản trị giữ cách cũ (tệp)
     loai = VAI_TRO_LOAI.get((tk.VaiTro or "").strip().upper())
     ho_so = _ho_so_theo_vai_tro(db, tk) if loai else None
@@ -131,8 +134,24 @@ class UpdateProfileRequest(BaseModel):
         return v
 
 
+class _HoSoDoi:
+    """Đội cứu hộ dùng chung trang tài khoản: họ tên = tên đội, SĐT = SĐT đội; không có ảnh đại diện."""
+    def __init__(self, d):
+        self._d = d
+    def _dat_ten(self, v):
+        v = " ".join((v or "").split())[:100]
+        if v and all(ord(c) >= 32 and not 0xD800 <= ord(c) <= 0xDFFF for c in v):   # tên rỗng / ký tự điều khiển: bỏ qua, không làm hỏng ràng buộc CSDL
+            self._d.TenDoi = v
+    HoTen = property(lambda s: s._d.TenDoi, _dat_ten)
+    SDT = property(lambda s: s._d.SDT, lambda s, v: setattr(s._d, "SDT", v))
+    AnhDaiDien = property(lambda s: None, lambda s, v: None)
+
+
 def _ho_so_theo_vai_tro(db: Session, tk: TaiKhoan):
     vai = (tk.VaiTro or "").upper()
+    if vai == "CUUHO":
+        d = db.query(DoiCuuHo).filter(DoiCuuHo.MaTaiKhoan == tk.MaTaiKhoan).first()
+        return _HoSoDoi(d) if d else None
     if vai == "BENHNHAN":
         return db.query(BenhNhan).filter(BenhNhan.MaTaiKhoan == tk.MaTaiKhoan).first()
     if vai == "BACSI":
