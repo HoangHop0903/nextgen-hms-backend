@@ -15,6 +15,8 @@ class TaiKhoan(Base):
     Email = Column(String(100), unique=True)
     VaiTro = Column(String(20), nullable=False)  # ADMIN | BENHNHAN | BACSI | NHANVIEN
     TrangThai = Column(Boolean, nullable=False, server_default=text('true'))
+    EmailDaXacMinh = Column(Boolean, nullable=False, server_default=text('false'))   # 33_xac_minh_email_ban_sao.sql
+    NgayXacMinhEmail = Column(DateTime)
 
 
 class BenhNhan(Base):

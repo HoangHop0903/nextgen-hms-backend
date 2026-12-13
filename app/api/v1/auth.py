@@ -29,6 +29,7 @@ from fastapi.security import OAuth2PasswordBearer
 def _thu_hoi_dong_y_quang_cao(db, ma_tk):
     """Email của tài khoản bị đổi: sự đồng ý nhận thư quảng cáo gắn với ĐỊA CHỈ cũ nên bị thu hồi (chủ địa chỉ mới chưa từng đồng ý). Không commit."""
     db.query(BenhNhan).filter(BenhNhan.MaTaiKhoan == ma_tk).update({"NhanQuangCao": False, "NgayDongYQuangCao": None})
+    db.query(TaiKhoan).filter(TaiKhoan.MaTaiKhoan == ma_tk).update({"EmailDaXacMinh": False, "NgayXacMinhEmail": None})   # email mới phải xác minh lại
 
 
 router = APIRouter()
@@ -311,7 +312,7 @@ def google_login(req: GoogleLoginRequest, db: Session = Depends(get_db)):
         ma_tk, ma_bn = tao_ma("TK"), tao_ma("BN")
         # MatKhau = 'google_oauth': không đăng nhập bằng mật khẩu được; chỉ vào bằng Google (hoặc sau khi tự đặt mật khẩu qua hồ sơ).
         user = TaiKhoan(MaTaiKhoan=ma_tk, TenDangNhap=ten, MatKhau=MAT_KHAU_GOOGLE,
-                        Email=email, VaiTro="BENHNHAN", TrangThai=True)
+                        Email=email, VaiTro="BENHNHAN", TrangThai=True, EmailDaXacMinh=True, NgayXacMinhEmail=bay_gio_vn())   # Google đã xác minh email này
         db.add(user)
         db.flush()
         pic = idinfo.get("picture") or None

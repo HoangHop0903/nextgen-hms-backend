@@ -24,6 +24,7 @@ from app.schemas.schemas import GIOI_TINH, SDT as KieuSDT, VAI_TRO
 def thu_hoi_dong_y_quang_cao(db, ma_tk):
     """Email của tài khoản bị đổi: sự đồng ý nhận thư quảng cáo gắn với ĐỊA CHỈ cũ nên bị thu hồi (chủ địa chỉ mới chưa từng đồng ý). Không commit."""
     db.query(BenhNhan).filter(BenhNhan.MaTaiKhoan == ma_tk).update({"NhanQuangCao": False, "NgayDongYQuangCao": None})
+    db.query(TaiKhoan).filter(TaiKhoan.MaTaiKhoan == ma_tk).update({"EmailDaXacMinh": False, "NgayXacMinhEmail": None})   # email mới phải xác minh lại
 
 
 router = APIRouter()

@@ -190,3 +190,53 @@ def gui_nhieu(thu_ds: list) -> list:
     except Exception as e:  # noqa: BLE001
         log.warning("Không mở được phiên SMTP cho thư quảng cáo (%s)", type(e).__name__)
     return kq
+
+
+# ================= Xác minh email và bản sao phiếu khám =================
+def dung_thu_xac_minh(den: str, ten: str, lien_ket: str) -> EmailMessage:
+    tieu = "Xác minh địa chỉ email - NextGen HMS"
+    van_ban = ("Xin chào quý khách,\n\nBạn (hoặc ai đó) vừa yêu cầu xác minh địa chỉ email này cho tài khoản NextGen HMS. Mở liên kết dưới đây rồi bấm \"Xác nhận\" "
+               "để hoàn tất. Liên kết có hiệu lực 48 giờ.\n\n%s\n\nSau khi xác minh, bạn có thể nhận bản sao phiếu khám và toa thuốc qua email này. "
+               "Nếu không phải bạn yêu cầu, hãy bỏ qua thư này, không có gì thay đổi." % lien_ket)
+    ban_html = ('<div style="font-family:Arial,sans-serif;max-width:520px;margin:auto;color:#0a1a2c">'
+                '<div style="background:#2f5bff;color:#fff;padding:16px 20px;border-radius:12px 12px 0 0;font-size:18px;font-weight:700">NextGen HMS</div>'
+                '<div style="border:1px solid #e3e7f1;border-top:0;padding:20px;border-radius:0 0 12px 12px"><h2 style="margin:0 0 8px;font-size:18px">Xác minh địa chỉ email</h2>'
+                '<p>Bạn vừa yêu cầu xác minh email này cho tài khoản NextGen HMS. Liên kết có hiệu lực 48 giờ.</p>'
+                '<p><a href="%s" style="display:inline-block;background:#2f5bff;color:#fff;padding:10px 20px;border-radius:10px;text-decoration:none;font-weight:700">Mở trang xác nhận</a></p>'
+                '<p style="font-size:12px;color:#6b7685">Sau khi xác minh, bạn có thể nhận bản sao phiếu khám và toa thuốc qua email này. Nếu không phải bạn yêu cầu, hãy bỏ qua thư này.</p></div></div>'
+                % html.escape(lien_ket, quote=True))
+    m = EmailMessage()
+    m["Subject"], m["To"] = tieu, den
+    m.set_content(van_ban)
+    m.add_alternative(ban_html, subtype="html")
+    return m
+
+
+def dung_thu_ban_sao(den: str, ngay_kham: str, pdf: bytes, ten_tep: str) -> EmailMessage:
+    """Thân thư KHÔNG chứa thông tin bệnh án; mọi nội dung nằm trong tệp PDF mã hóa."""
+    tieu = "Bản sao phiếu khám và toa thuốc ngày %s - NextGen HMS" % ngay_kham
+    van_ban = ("Xin chào quý khách,\n\nĐính kèm là bản sao phiếu khám và toa thuốc ngày %s theo yêu cầu của bạn.\n\n"
+               "Tệp PDF được bảo vệ bằng mật khẩu: mật khẩu là NGÀY SINH của người khám, gồm 8 chữ số theo dạng ngày-tháng-năm (ví dụ sinh ngày 05/03/1990 thì mật khẩu là 05031990).\n\n"
+               "Vì tệp chứa thông tin sức khỏe, vui lòng không chuyển tiếp cho người khác. Nếu không phải bạn yêu cầu, hãy xóa thư này và báo cho bệnh viện." % ngay_kham)
+    ban_html = ('<div style="font-family:Arial,sans-serif;max-width:520px;margin:auto;color:#0a1a2c">'
+                '<div style="background:#2f5bff;color:#fff;padding:16px 20px;border-radius:12px 12px 0 0;font-size:18px;font-weight:700">NextGen HMS</div>'
+                '<div style="border:1px solid #e3e7f1;border-top:0;padding:20px;border-radius:0 0 12px 12px"><h2 style="margin:0 0 8px;font-size:18px">Bản sao phiếu khám và toa thuốc</h2>'
+                '<p>Đính kèm là bản sao phiếu khám và toa thuốc ngày <b>%s</b> theo yêu cầu của bạn.</p>'
+                '<p>Tệp PDF được bảo vệ bằng mật khẩu: mật khẩu là <b>ngày sinh</b> của người khám, gồm 8 chữ số dạng ngày-tháng-năm (ví dụ sinh ngày 05/03/1990 thì mật khẩu là 05031990).</p>'
+                '<p style="font-size:12px;color:#6b7685">Tệp chứa thông tin sức khỏe, vui lòng không chuyển tiếp cho người khác. Nếu không phải bạn yêu cầu, hãy xóa thư này và báo cho bệnh viện.</p></div></div>'
+                % html.escape(ngay_kham))
+    m = EmailMessage()
+    m["Subject"], m["To"] = tieu, den
+    m.set_content(van_ban)
+    m.add_alternative(ban_html, subtype="html")
+    m.add_attachment(pdf, maintype="application", subtype="pdf", filename=ten_tep)
+    return m
+
+
+def gui_mot(m: EmailMessage) -> bool:
+    """Gửi một thư, không ném lỗi."""
+    try:
+        return _gui(m)
+    except Exception as e:  # noqa: BLE001
+        log.warning("Không gửi được thư (%s)", type(e).__name__)
+        return False
