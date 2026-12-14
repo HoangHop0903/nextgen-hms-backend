@@ -1,11 +1,14 @@
 """Tạo PDF bản sao phiếu khám + toa thuốc, MÃ HÓA bằng mật khẩu (ngày sinh ddmmyyyy). Chỉ chứa thông tin phiếu khám và đơn thuốc của chính bệnh nhân,
 KHÔNG có ghi chú nội bộ, mã nội bộ hay thông tin của bệnh nhân khác. Font DejaVu (app/assets/fonts, giấy phép tự do) để có đủ dấu tiếng Việt."""
 import datetime
+import io
 import os
 import secrets
 
 from fpdf import FPDF
 from fpdf.enums import AccessPermission, EncryptionMethod, XPos, YPos
+
+from app.core import thuong_hieu
 
 FONT_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets", "fonts")
 XANH = (47, 91, 255)
@@ -32,29 +35,47 @@ def _chu(v) -> str:
 
 
 class _PDF(FPDF):
+    ten_he_thong = thuong_hieu.MAC_DINH
+
     def footer(self):
         self.set_y(-14)
         self.set_font("DV", "", 7.5)
         self.set_text_color(*XAM)
-        self.multi_cell(0, 3.6, "Bản sao in từ hệ thống NextGen HMS, chỉ có giá trị tham khảo, không thay thế hồ sơ gốc của bệnh viện. Trang %d" % self.page_no(),
+        self.multi_cell(0, 3.6, "Bản sao in từ hệ thống %s, chỉ có giá trị tham khảo, không thay thế hồ sơ gốc của bệnh viện. Trang %d" % (self.ten_he_thong, self.page_no()),
                         align="C", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
 
 
 def tao_pdf(bn, pk: dict, don: list, ten_bac_si: str, mat_khau: str) -> bytes:
     """bn: BenhNhan (HoTen, NgaySinh, GioiTinh); pk: dict phiếu khám từ lich_su_kham; don: danh sách thuốc [{TenThuoc, SoLuong, LieuDung, SoNgayDung}]; trả về bytes PDF đã mã hóa AES-256."""
+    ten = thuong_hieu.ten()
     pdf = _PDF(format="A4")
+    pdf.ten_he_thong = ten
     pdf.add_font("DV", "", os.path.join(FONT_DIR, "DejaVuSans.ttf"))
     pdf.add_font("DV", "B", os.path.join(FONT_DIR, "DejaVuSans-Bold.ttf"))
     pdf.set_auto_page_break(auto=True, margin=18)
     pdf.set_margins(16, 14, 16)
     pdf.set_title("Bản sao phiếu khám")
-    pdf.set_author("NextGen HMS")
+    pdf.set_author(ten)
     pdf.add_page()
     # tiêu đề
     pdf.set_fill_color(*XANH)
     pdf.set_text_color(255, 255, 255)
     pdf.set_font("DV", "B", 15)
-    pdf.cell(0, 12, "  NextGen HMS", fill=True, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    x0, y0 = pdf.get_x(), pdf.get_y()
+    logo = thuong_hieu.logo_bytes()
+    da_logo = False
+    if logo:   # logo lỗi/định dạng lạ thì bỏ qua, chỉ in tên
+        try:
+            pdf.cell(0, 12, "", fill=True, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+            pdf.image(io.BytesIO(logo[0]), x=x0 + 2, y=y0 + 1.5, h=9)
+            da_logo = True
+        except Exception:
+            pdf.set_xy(x0, y0)
+    if da_logo:
+        pdf.set_xy(x0 + 14, y0)
+        pdf.cell(0, 12, ten, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    else:
+        pdf.cell(0, 12, "  " + ten, fill=True, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
     pdf.ln(3)
     pdf.set_text_color(*DEN)
     pdf.set_font("DV", "B", 14)

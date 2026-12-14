@@ -13,10 +13,12 @@ import re
 import smtplib
 import ssl
 import datetime
+from email.headerregistry import Address
 from email.message import EmailMessage
 
 from sqlalchemy.orm import Session
 
+from app.core import thuong_hieu
 from app.core.tien_ich import bay_gio_vn
 from app.models.models import (BacSi, BangGiaKham, BenhNhan, ChuyenKhoa, DatLichKham, HoaDon, LichLamViec, LichPhongKham, LichSuDatLich, TaiKhoan)
 
@@ -37,7 +39,25 @@ def _cau_hinh():
     tai_khoan, mat_khau = os.environ.get("MAIL_USER", "").strip(), os.environ.get("MAIL_APP_PASSWORD", "").replace(" ", "")
     if not tai_khoan or not mat_khau:
         return None
-    return tai_khoan, mat_khau, os.environ.get("MAIL_FROM_NAME", "NextGen HMS").strip() or "NextGen HMS"
+    # Tên người gửi: tên quản trị đặt > biến MAIL_FROM_NAME > mặc định
+    return tai_khoan, mat_khau, thuong_hieu.ten_tuy_chinh() or os.environ.get("MAIL_FROM_NAME", thuong_hieu.MAC_DINH).strip() or thuong_hieu.MAC_DINH
+
+
+def _dau_thu() -> str:
+    """Thanh tiêu đề màu của thư: logo (nếu có) và tên trang web, đã thoát ký tự HTML."""
+    logo = thuong_hieu.url_logo()
+    img = ('<img src="%s" alt="" height="28" style="height:28px;width:auto;vertical-align:middle;margin-right:10px;border-radius:6px">' % html.escape(logo, quote=True)) if logo else ""
+    return '<div style="background:#2f5bff;color:#fff;padding:16px 20px;border-radius:12px 12px 0 0;font-size:18px;font-weight:700">%s%s</div>' % (img, html.escape(thuong_hieu.ten()))
+
+
+def _ten_van_ban(s: str) -> str:
+    """Thay tên mặc định bằng tên quản trị đặt trong văn bản thuần."""
+    return s.replace(thuong_hieu.MAC_DINH, thuong_hieu.ten())
+
+
+def _ten_html(s: str) -> str:
+    """Thay tên mặc định (thoát HTML) rồi gắn thanh tiêu đề vào chỗ {{DAU}} (chỉ chỗ đầu tiên, nằm trước mọi nội dung người dùng)."""
+    return s.replace(thuong_hieu.MAC_DINH, html.escape(thuong_hieu.ten())).replace("{{DAU}}", _dau_thu(), 1)
 
 
 def _tien(v) -> str:
@@ -88,12 +108,13 @@ def dung_thu(loai: str, tt: dict) -> EmailMessage:
     van_ban = "\n".join([chao, "", mo_dau, ""] + ["%s: %s" % (k, v) for k, v in dong] + ["", chan])
     hang = "".join('<tr><td style="padding:6px 12px;color:#6b7685">%s</td><td style="padding:6px 12px;font-weight:600">%s</td></tr>' % (html.escape(k), html.escape(str(v))) for k, v in dong)
     ban_html = ('<div style="font-family:Arial,sans-serif;max-width:520px;margin:auto;color:#0a1a2c">'
-                '<div style="background:#2f5bff;color:#fff;padding:16px 20px;border-radius:12px 12px 0 0;font-size:18px;font-weight:700">NextGen HMS</div>'
+                '{{DAU}}'
                 '<div style="border:1px solid #e3e7f1;border-top:0;padding:20px;border-radius:0 0 12px 12px">'
                 '<h2 style="margin:0 0 8px;font-size:18px">%s</h2><p>%s</p><p>%s</p>'
                 '<table style="border-collapse:collapse;width:100%%;background:#f3f6ff;border-radius:8px">%s</table>'
                 '<p style="font-size:12px;color:#6b7685;margin-top:16px">%s</p></div></div>'
                 % (html.escape(tieu_de), html.escape(chao), html.escape(mo_dau), hang, html.escape(chan)))
+    van_ban, ban_html = _ten_van_ban(van_ban), _ten_html(ban_html)
     m = EmailMessage()
     m["Subject"] = "%s - %s" % (tieu_de, tt["ma_dat_lich"])
     m["To"] = tt["email"]
@@ -102,12 +123,21 @@ def dung_thu(loai: str, tt: dict) -> EmailMessage:
     return m
 
 
+def dat_nguoi_gui(m: EmailMessage, ten: str, user: str) -> None:
+    """Đặt tiêu đề From = "tên" <địa chỉ>. Dùng Address để tên có dấu phẩy, chấm phẩy, @, ngoặc, nháy kép... được bọc/thoát đúng,
+    không làm hỏng hay đổi địa chỉ gửi thật (ghép chuỗi bằng tay làm thư không gửi được hoặc giả danh người gửi)."""
+    ten = " ".join(str(ten).replace("\r", " ").replace("\n", " ").split())
+    if "From" in m:
+        del m["From"]
+    m["From"] = Address(display_name=ten, addr_spec=user)
+
+
 def _gui(m: EmailMessage) -> bool:
     cfg = _cau_hinh()
     if not cfg:
         return False
     user, pw, ten = cfg
-    m["From"] = "%s <%s>" % (ten.replace("\r", " ").replace("\n", " "), user)
+    dat_nguoi_gui(m, ten, user)
     host, cong = os.environ.get("MAIL_SMTP_HOST", "smtp.gmail.com").strip(), int(os.environ.get("MAIL_SMTP_PORT", "465") or 465)
     if cong == 465:
         with smtplib.SMTP_SSL(host, cong, timeout=8, context=ssl.create_default_context()) as s:
@@ -145,12 +175,13 @@ def dung_thu_quang_cao(den: str, tieu_de: str, noi_dung: str, ten_nguoi_nhan: st
             "Nếu không muốn nhận nữa, bạn có thể hủy bất cứ lúc nào: ")
     van_ban = "\n\n".join([chao] + doan + [chan + lien_ket_huy])
     ban_html = ('<div style="font-family:Arial,sans-serif;max-width:560px;margin:auto;color:#0a1a2c">'
-                '<div style="background:#2f5bff;color:#fff;padding:16px 20px;border-radius:12px 12px 0 0;font-size:18px;font-weight:700">NextGen HMS</div>'
+                '{{DAU}}'
                 '<div style="border:1px solid #e3e7f1;border-top:0;padding:20px;border-radius:0 0 12px 12px">'
                 '<p>%s</p>%s'
                 '<hr style="border:0;border-top:1px solid #e3e7f1;margin:20px 0">'
                 '<p style="font-size:12px;color:#6b7685">%s <a href="%s" style="color:#2f5bff">Hủy nhận thư quảng cáo</a></p></div></div>'
                 % (html.escape(chao), "".join("<p>%s</p>" % html.escape(d).replace("\n", "<br>") for d in doan), html.escape(chan), html.escape(lien_ket_huy, quote=True)))
+    van_ban, ban_html = _ten_van_ban(van_ban), _ten_html(ban_html)
     m = EmailMessage()
     m["Subject"] = tieu
     m["To"] = den
@@ -177,7 +208,7 @@ def gui_nhieu(thu_ds: list) -> list:
                 s.login(user, pw)
             for i, m in enumerate(thu_ds):
                 try:
-                    m["From"] = "%s <%s>" % (ten.replace("\r", " ").replace("\n", " "), user)
+                    dat_nguoi_gui(m, ten, user)
                     s.send_message(m)
                     kq[i] = True
                 except Exception as e:  # noqa: BLE001
@@ -199,12 +230,13 @@ def dung_thu_xac_minh(den: str, ten: str, lien_ket: str) -> EmailMessage:
                "để hoàn tất. Liên kết có hiệu lực 48 giờ.\n\n%s\n\nSau khi xác minh, bạn có thể nhận bản sao phiếu khám và toa thuốc qua email này. "
                "Nếu không phải bạn yêu cầu, hãy bỏ qua thư này, không có gì thay đổi." % lien_ket)
     ban_html = ('<div style="font-family:Arial,sans-serif;max-width:520px;margin:auto;color:#0a1a2c">'
-                '<div style="background:#2f5bff;color:#fff;padding:16px 20px;border-radius:12px 12px 0 0;font-size:18px;font-weight:700">NextGen HMS</div>'
+                '{{DAU}}'
                 '<div style="border:1px solid #e3e7f1;border-top:0;padding:20px;border-radius:0 0 12px 12px"><h2 style="margin:0 0 8px;font-size:18px">Xác minh địa chỉ email</h2>'
                 '<p>Bạn vừa yêu cầu xác minh email này cho tài khoản NextGen HMS. Liên kết có hiệu lực 48 giờ.</p>'
                 '<p><a href="%s" style="display:inline-block;background:#2f5bff;color:#fff;padding:10px 20px;border-radius:10px;text-decoration:none;font-weight:700">Mở trang xác nhận</a></p>'
                 '<p style="font-size:12px;color:#6b7685">Sau khi xác minh, bạn có thể nhận bản sao phiếu khám và toa thuốc qua email này. Nếu không phải bạn yêu cầu, hãy bỏ qua thư này.</p></div></div>'
                 % html.escape(lien_ket, quote=True))
+    tieu, van_ban, ban_html = _ten_van_ban(tieu), _ten_van_ban(van_ban), _ten_html(ban_html)
     m = EmailMessage()
     m["Subject"], m["To"] = tieu, den
     m.set_content(van_ban)
@@ -219,12 +251,13 @@ def dung_thu_ban_sao(den: str, ngay_kham: str, pdf: bytes, ten_tep: str) -> Emai
                "Tệp PDF được bảo vệ bằng mật khẩu: mật khẩu là NGÀY SINH của người khám, gồm 8 chữ số theo dạng ngày-tháng-năm (ví dụ sinh ngày 05/03/1990 thì mật khẩu là 05031990).\n\n"
                "Vì tệp chứa thông tin sức khỏe, vui lòng không chuyển tiếp cho người khác. Nếu không phải bạn yêu cầu, hãy xóa thư này và báo cho bệnh viện." % ngay_kham)
     ban_html = ('<div style="font-family:Arial,sans-serif;max-width:520px;margin:auto;color:#0a1a2c">'
-                '<div style="background:#2f5bff;color:#fff;padding:16px 20px;border-radius:12px 12px 0 0;font-size:18px;font-weight:700">NextGen HMS</div>'
+                '{{DAU}}'
                 '<div style="border:1px solid #e3e7f1;border-top:0;padding:20px;border-radius:0 0 12px 12px"><h2 style="margin:0 0 8px;font-size:18px">Bản sao phiếu khám và toa thuốc</h2>'
                 '<p>Đính kèm là bản sao phiếu khám và toa thuốc ngày <b>%s</b> theo yêu cầu của bạn.</p>'
                 '<p>Tệp PDF được bảo vệ bằng mật khẩu: mật khẩu là <b>ngày sinh</b> của người khám, gồm 8 chữ số dạng ngày-tháng-năm (ví dụ sinh ngày 05/03/1990 thì mật khẩu là 05031990).</p>'
                 '<p style="font-size:12px;color:#6b7685">Tệp chứa thông tin sức khỏe, vui lòng không chuyển tiếp cho người khác. Nếu không phải bạn yêu cầu, hãy xóa thư này và báo cho bệnh viện.</p></div></div>'
                 % html.escape(ngay_kham))
+    tieu, van_ban, ban_html = _ten_van_ban(tieu), _ten_van_ban(van_ban), _ten_html(ban_html)
     m = EmailMessage()
     m["Subject"], m["To"] = tieu, den
     m.set_content(van_ban)

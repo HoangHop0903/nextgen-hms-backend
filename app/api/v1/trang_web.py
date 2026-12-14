@@ -4,6 +4,8 @@
 - Công khai: GET /public/trang-web (chỉ đọc), GET /public/trang-anh/{khoa} (ảnh).
 - Giao diện trang chủ: PUT /admin/trang-web/giao-dien (màu header, thanh trên, banner, chữ banner, màu nhấn, màu tiêu đề; phông chữ; cỡ chữ). Chỉ nhận mã màu #rrggbb,
   phông trong danh sách cho phép, số trong khoảng cho phép; KHÔNG nhận CSS tự do. null = về mặc định. Công khai nhận lại trong trường "giaoDien".
+- Thương hiệu: PUT /admin/trang-web/ten (TÊN trang web, 2..60 ký tự văn bản thuần; null = mặc định), logo tải bằng POST/DELETE /admin/trang-anh/logo. Công khai: trường "tenTrang" và anh.logo.
+  Tên/logo được giao diện, email và PDF dùng (app/core/thuong_hieu.py).
 Ảnh nhận dạng theo NỘI DUNG (JPG/PNG/WEBP), 100..800.000 byte (trình duyệt tự thu nhỏ trước khi gửi). Chữ chỉ là văn bản thuần, giao diện hiển thị bằng textContent."""
 import re
 import time
@@ -16,12 +18,13 @@ from sqlalchemy.orm import Session
 
 from app.api.v1.anh_ho_so import kieu_anh
 from app.core.database import get_db
+from app.core import thuong_hieu
 from app.core.tien_ich import bay_gio_vn
 from app.models.models import AnhTrangWeb, CauHinhTrangWeb
 
 GIOI_HAN = 800_000
 TOI_THIEU = 100
-KHOA_ANH = ("banner", "gioi-thieu-1", "gioi-thieu-2")
+KHOA_ANH = ("banner", "gioi-thieu-1", "gioi-thieu-2", "logo")
 KHOA_CHU = {"TieuDe": "banner-tieu-de", "PhuDe": "banner-phu-de"}
 # Giao diện trang chủ: khóa lưu "gd-<tên>" trong CauHinhTrangWeb (GiaTri là chuỗi). Màu #rrggbb; phông theo mã; số nguyên trong khoảng.
 TIEN_TO_GD = "gd-"
@@ -42,6 +45,8 @@ def _cau_hinh(db: Session) -> dict:
     for ten, khoa in KHOA_CHU.items():
         kq[ten] = chu.get(khoa)
     kq["giaoDien"] = _giao_dien(chu)
+    ten = chu.get(thuong_hieu.KHOA_TEN)
+    kq["tenTrang"] = ten if ten and thuong_hieu.ten_hop_le(ten) else None
     return kq
 
 
@@ -126,6 +131,36 @@ class GiaoDienReq(BaseModel):
         return v
 
 
+class TenReq(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    TenTrang: Optional[str] = None
+
+    @field_validator("TenTrang")
+    @classmethod
+    def _ten(cls, v):
+        if v is None:
+            return None
+        v = v.strip()
+        if not v:
+            return None   # chuỗi rỗng = về mặc định
+        if not thuong_hieu.ten_hop_le(v):
+            raise ValueError("Tên trang web dài %d đến %d ký tự, chỉ là văn bản thường (không dùng < >, không xuống dòng)" % (thuong_hieu.TOI_THIEU, thuong_hieu.TOI_DA))
+        return v
+
+
+@quan_tri.put("/trang-web/ten")
+def doi_ten(req: TenReq, db: Session = Depends(get_db)):
+    """Đặt tên trang web (dùng ở giao diện, email, PDF). null hoặc rỗng = về tên mặc định."""
+    if req.TenTrang is None:
+        db.query(CauHinhTrangWeb).filter(CauHinhTrangWeb.Khoa == thuong_hieu.KHOA_TEN).delete()
+    else:
+        ghi = pg_insert(CauHinhTrangWeb).values(Khoa=thuong_hieu.KHOA_TEN, GiaTri=req.TenTrang, NgayCapNhat=bay_gio_vn())
+        db.execute(ghi.on_conflict_do_update(index_elements=[CauHinhTrangWeb.Khoa], set_={"GiaTri": req.TenTrang, "NgayCapNhat": bay_gio_vn()}))
+    db.commit()
+    thuong_hieu.lam_moi()
+    return _cau_hinh(db)
+
+
 @quan_tri.put("/trang-web/giao-dien")
 def doi_giao_dien(req: GiaoDienReq, db: Session = Depends(get_db)):
     """Trường gửi null thì về mặc định; trường không gửi thì giữ nguyên."""
@@ -158,6 +193,7 @@ def tai_anh(khoa: str, file: UploadFile = File(...), db: Session = Depends(get_d
     ghi = pg_insert(AnhTrangWeb).values(Khoa=khoa, KieuMime=kieu, DuLieu=du_lieu, NgayCapNhat=bay_gio_vn())
     db.execute(ghi.on_conflict_do_update(index_elements=[AnhTrangWeb.Khoa], set_={"KieuMime": kieu, "DuLieu": du_lieu, "NgayCapNhat": bay_gio_vn()}))
     db.commit()
+    thuong_hieu.lam_moi()
     return {"url": "/api/v1/public/trang-anh/%s?v=%d" % (khoa, int(time.time())), "kichThuoc": len(du_lieu)}
 
 
@@ -167,6 +203,7 @@ def xoa_anh(khoa: str, db: Session = Depends(get_db)):
     _kiem_khoa(khoa)
     db.query(AnhTrangWeb).filter(AnhTrangWeb.Khoa == khoa).delete()
     db.commit()
+    thuong_hieu.lam_moi()
     return {"message": "Đã xóa ảnh, trang chủ dùng ảnh mặc định"}
 
 
