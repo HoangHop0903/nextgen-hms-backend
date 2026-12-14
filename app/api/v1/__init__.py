@@ -17,6 +17,7 @@ from .chuyen_khoa import bac_si as chuyen_khoa_bac_si_router, benh_nhan as chuye
 from .passkey import benh_nhan as passkey_benh_nhan_router
 from .danh_gia import benh_nhan as danh_gia_benh_nhan_router, cong_khai as danh_gia_cong_khai_router, quan_tri as danh_gia_quan_tri_router
 from .cap_cuu import benh_nhan as cap_cuu_benh_nhan_router, doi as cap_cuu_doi_router, quan_tri as cap_cuu_quan_tri_router
+from .thong_bao_day import router as thong_bao_day_router
 from app.core.xac_thuc import yeu_cau_vai_tro
 
 api_router = APIRouter()
@@ -39,6 +40,7 @@ api_router.include_router(chuyen_khoa_bac_si_router, prefix="/doctor", tags=["Do
 api_router.include_router(chuyen_khoa_benh_nhan_router, prefix="/patient", tags=["Patient Referral"])
 api_router.include_router(passkey_benh_nhan_router, prefix="/patient", tags=["Patient Passkey"])
 api_router.include_router(cap_cuu_benh_nhan_router, prefix="/patient/emergency", tags=["Patient Emergency"])
+api_router.include_router(thong_bao_day_router, prefix="/push", tags=["Push"])
 api_router.include_router(cap_cuu_doi_router, prefix="/rescue", tags=["Rescue Team"])
 api_router.include_router(cap_cuu_quan_tri_router, prefix="/admin/rescue", tags=["Admin Rescue"], dependencies=[Depends(yeu_cau_vai_tro("ADMIN"))])
 api_router.include_router(danh_gia_benh_nhan_router, prefix="/patient", tags=["Patient Reviews"])

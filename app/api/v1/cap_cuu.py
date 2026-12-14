@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 from app.api.v1.admin_portal import _them_tai_khoan
 from app.api.v1.patient_portal import get_current_patient
 from app.core.database import get_db
+from app.core import thong_bao_day
 from app.core.gioi_han import GioiHan
 from app.core.tien_ich import bay_gio_vn, tao_ma
 from app.core.xac_thuc import lay_tai_khoan_hien_tai, oauth2_scheme, tai_khoan_tu_token
@@ -186,15 +187,16 @@ def dieu_phoi(db: Session, yc: YeuCauCapCuu) -> None:
             continue
         km = khoang_cach_km(yc.ViDo, yc.KinhDo, d.ViDo, d.KinhDo)
         if km <= BAN_KINH_KM:
-            chon.append((km, d.MaDoi, lm))
+            chon.append((km, d.MaDoi, lm, d.MaTaiKhoan))
     if not chon:
         return
-    km, ma_doi, lm = min(chon, key=lambda x: (x[0], x[1]))
+    km, ma_doi, lm, ma_tk_doi = min(chon, key=lambda x: (x[0], x[1]))
     han = min(bay_gio + datetime.timedelta(seconds=GIAY_MOI), han_tong)
     if lm is None:
         db.add(LoiMoiCapCuu(MaLoiMoi=tao_ma("LM"), MaYeuCau=yc.MaYeuCau, MaDoi=ma_doi, KhoangCachKm=round(km, 2), TrangThai="ChoPhanHoi", NgayGui=bay_gio, HetHan=han))
     else:
         lm.TrangThai, lm.KhoangCachKm, lm.NgayGui, lm.HetHan = "ChoPhanHoi", round(km, 2), bay_gio, han
+    thong_bao_day.xep_hang(db, ma_tk_doi, {"t": "SOS: có ca cứu hộ gần xe của đội", "n": "Cách xe khoảng %.1f km. Mở ngay để nhận ca (còn %d giây)." % (km, GIAY_MOI), "u": "/cuu-ho/tong-quan.html", "g": "sos-" + yc.MaYeuCau, "r": True})
 
 
 # ====================================================================== Hiển thị
@@ -374,6 +376,13 @@ def _nhan_ca(db: Session, yc: YeuCauCapCuu, ma_doi: str, lm: Optional[LoiMoiCapC
             khac.TrangThai = "Huy"                  # đang bận ca này thì các lời mời khác tạm ẩn (mở lại nếu ca kia còn tìm khi đội rảnh)
 
 
+def _bao_benh_nhan(db: Session, yc: YeuCauCapCuu, d: DoiCuuHo, tieu_de: str, noi_dung: str) -> None:
+    """Báo bệnh nhân (gửi sau commit). Chỉ nêu tên đội và biển số; không có dữ liệu y tế."""
+    tk = db.query(BenhNhan.MaTaiKhoan).filter(BenhNhan.MaBenhNhan == yc.MaBenhNhan).scalar()
+    if tk:
+        thong_bao_day.xep_hang(db, tk, {"t": tieu_de, "n": noi_dung, "u": "/benh-nhan/cap-cuu.html", "g": "bn-" + yc.MaYeuCau, "r": False})
+
+
 @doi.post("/invitations/{ma}/accept")
 def nhan(ma: str, d: DoiCuuHo = Depends(get_current_rescue), db: Session = Depends(get_db)):
     lm, yc = _loi_moi_cua_toi(db, d, ma)
@@ -386,6 +395,7 @@ def nhan(ma: str, d: DoiCuuHo = Depends(get_current_rescue), db: Session = Depen
         db.rollback()
         raise HTTPException(status_code=409, detail="Đội chưa bật sẵn sàng")
     _nhan_ca(db, yc, d.MaDoi, lm, bay_gio)
+    _bao_benh_nhan(db, yc, d, "Đội cứu hộ đã nhận ca của bạn", "%s (biển số %s) đang chuẩn bị xuất phát. Mở để theo dõi." % (d.TenDoi, d.BienSo))
     try:
         db.commit()
     except IntegrityError:
@@ -423,6 +433,8 @@ def tien_trinh(ma: str, req: TienTrinhReq, d: DoiCuuHo = Depends(get_current_res
     yc.TrangThai = req.TrangThai
     if req.TrangThai == "HoanThanh":
         yc.NgayKetThuc, yc.KetQua = bay_gio_vn(), req.KetQua
+    else:
+        _bao_benh_nhan(db, yc, d, {"DangDen": "Đội cứu hộ đang đến", "DaDen": "Đội cứu hộ đã đến chỗ bạn", "ChuyenVien": "Đang chuyển bạn đến bệnh viện"}[req.TrangThai], "%s (biển số %s)." % (d.TenDoi, d.BienSo))
     db.commit()
     return _nhiem_vu_cho_doi(db, yc)
 
@@ -498,6 +510,8 @@ def giao_ca(ma: str, req: GiaoCaReq, db: Session = Depends(get_db)):
         db.add(lm)
         db.flush()
     _nhan_ca(db, yc, d.MaDoi, lm, bay_gio)
+    _bao_benh_nhan(db, yc, d, "Đội cứu hộ đã nhận ca của bạn", "%s (biển số %s) đang chuẩn bị xuất phát. Mở để theo dõi." % (d.TenDoi, d.BienSo))
+    thong_bao_day.xep_hang(db, d.MaTaiKhoan, {"t": "SOS: điều phối giao ca cho đội", "n": "Mở ngay để xem ca và xuất phát.", "u": "/cuu-ho/tong-quan.html", "g": "sos-" + yc.MaYeuCau, "r": True})
     try:
         db.commit()
     except IntegrityError:

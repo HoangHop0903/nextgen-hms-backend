@@ -59,3 +59,14 @@ class LoiMoiCapCuu(Base):
     TrangThai = Column(String(10), nullable=False, server_default='ChoPhanHoi')
     NgayGui = Column(DateTime, nullable=False, server_default=text('now()'))
     HetHan = Column(DateTime, nullable=False)
+
+
+class DangKyDay(Base):
+    """Đăng ký nhận thông báo đẩy của một thiết bị (37_dang_ky_thong_bao_day.sql)."""
+    __tablename__ = 'DangKyDay'
+    MaDangKy = Column(String(10), primary_key=True)
+    MaTaiKhoan = Column(String(10), ForeignKey('TaiKhoan.MaTaiKhoan', ondelete='CASCADE'), nullable=False)
+    Endpoint = Column(String(500), nullable=False, unique=True)
+    P256dh = Column(String(120), nullable=False)
+    Auth = Column(String(40), nullable=False)
+    NgayTao = Column(DateTime, nullable=False, server_default=text('now()'))
