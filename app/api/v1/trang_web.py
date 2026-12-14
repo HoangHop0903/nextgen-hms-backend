@@ -2,12 +2,15 @@
 - Quản trị (ADMIN): GET /admin/trang-web (xem cấu hình hiện tại), PUT /admin/trang-web/chu (tiêu đề/phụ đề banner; chuỗi rỗng = về mặc định),
   POST/DELETE /admin/trang-anh/{khoa} (ảnh banner, ảnh giới thiệu 1 và 2).
 - Công khai: GET /public/trang-web (chỉ đọc), GET /public/trang-anh/{khoa} (ảnh).
+- Giao diện trang chủ: PUT /admin/trang-web/giao-dien (màu header, thanh trên, banner, chữ banner, màu nhấn, màu tiêu đề; phông chữ; cỡ chữ). Chỉ nhận mã màu #rrggbb,
+  phông trong danh sách cho phép, số trong khoảng cho phép; KHÔNG nhận CSS tự do. null = về mặc định. Công khai nhận lại trong trường "giaoDien".
 Ảnh nhận dạng theo NỘI DUNG (JPG/PNG/WEBP), 100..800.000 byte (trình duyệt tự thu nhỏ trước khi gửi). Chữ chỉ là văn bản thuần, giao diện hiển thị bằng textContent."""
+import re
 import time
 from typing import Optional
 
 from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
@@ -20,6 +23,14 @@ GIOI_HAN = 800_000
 TOI_THIEU = 100
 KHOA_ANH = ("banner", "gioi-thieu-1", "gioi-thieu-2")
 KHOA_CHU = {"TieuDe": "banner-tieu-de", "PhuDe": "banner-phu-de"}
+# Giao diện trang chủ: khóa lưu "gd-<tên>" trong CauHinhTrangWeb (GiaTri là chuỗi). Màu #rrggbb; phông theo mã; số nguyên trong khoảng.
+TIEN_TO_GD = "gd-"
+TRUONG_MAU = ("mauHeader", "mauThanhTren", "mauBanner", "mauChuBanner", "mauNhan", "mauTieuDe")
+TRUONG_PHONG = ("phongChu", "phongTieuDe")
+PHONG_CHO_PHEP = ("he-thong", "arial", "tahoma", "verdana", "trebuchet", "georgia", "times")   # phông có sẵn trong máy, đủ dấu tiếng Việt
+KHOANG_SO = {"doPhuBanner": (0, 100), "coChu": (85, 125), "coTieuDe": (80, 140), "coMenu": (85, 130)}   # đơn vị: phần trăm
+_MAU = re.compile(r"#[0-9a-fA-F]{6}")   # dùng fullmatch (không dùng $: $ còn khớp trước ký tự xuống dòng cuối)
+_SO = re.compile(r"[0-9]{1,3}")
 quan_tri = APIRouter()
 cong_khai = APIRouter()
 
@@ -30,6 +41,25 @@ def _cau_hinh(db: Session) -> dict:
     kq = {"anh": {k: ("/api/v1/public/trang-anh/%s?v=%d" % (k, int(anh[k].timestamp())) if k in anh else None) for k in KHOA_ANH}}
     for ten, khoa in KHOA_CHU.items():
         kq[ten] = chu.get(khoa)
+    kq["giaoDien"] = _giao_dien(chu)
+    return kq
+
+
+def _giao_dien(chu: dict) -> dict:
+    """Chỉ trả các giá trị đang đặt và còn hợp lệ (dòng hỏng/lạ bị bỏ qua, trang chủ dùng mặc định)."""
+    kq = {}
+    for t in TRUONG_MAU:
+        v = chu.get(TIEN_TO_GD + t)
+        if v and _MAU.fullmatch(v):
+            kq[t] = v.lower()
+    for t in TRUONG_PHONG:
+        v = chu.get(TIEN_TO_GD + t)
+        if v in PHONG_CHO_PHEP:
+            kq[t] = v
+    for t, (lo, hi) in KHOANG_SO.items():
+        v = chu.get(TIEN_TO_GD + t)
+        if v and _SO.fullmatch(v) and lo <= int(v) <= hi:
+            kq[t] = int(v)
     return kq
 
 
@@ -52,6 +82,59 @@ def doi_chu(req: ChuReq, db: Session = Depends(get_db)):
         if not gia_tri:
             db.query(CauHinhTrangWeb).filter(CauHinhTrangWeb.Khoa == khoa).delete()
         else:
+            ghi = pg_insert(CauHinhTrangWeb).values(Khoa=khoa, GiaTri=gia_tri, NgayCapNhat=bay_gio_vn())
+            db.execute(ghi.on_conflict_do_update(index_elements=[CauHinhTrangWeb.Khoa], set_={"GiaTri": gia_tri, "NgayCapNhat": bay_gio_vn()}))
+    db.commit()
+    return _cau_hinh(db)
+
+
+class GiaoDienReq(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    mauHeader: Optional[str] = None
+    mauThanhTren: Optional[str] = None
+    mauBanner: Optional[str] = None
+    mauChuBanner: Optional[str] = None
+    mauNhan: Optional[str] = None
+    mauTieuDe: Optional[str] = None
+    phongChu: Optional[str] = None
+    phongTieuDe: Optional[str] = None
+    doPhuBanner: Optional[StrictInt] = None   # chỉ nhận số nguyên JSON (không true, 90.0, "90")
+    coChu: Optional[StrictInt] = None   # chỉ nhận số nguyên JSON (không true, 90.0, "90")
+    coTieuDe: Optional[StrictInt] = None   # chỉ nhận số nguyên JSON (không true, 90.0, "90")
+    coMenu: Optional[StrictInt] = None   # chỉ nhận số nguyên JSON (không true, 90.0, "90")
+
+    @field_validator(*TRUONG_MAU)
+    @classmethod
+    def _mau(cls, v):
+        if v is not None and not _MAU.fullmatch(v):
+            raise ValueError("Màu phải có dạng #rrggbb")
+        return v
+
+    @field_validator(*TRUONG_PHONG)
+    @classmethod
+    def _phong(cls, v):
+        if v is not None and v not in PHONG_CHO_PHEP:
+            raise ValueError("Phông chữ không có trong danh sách cho phép")
+        return v
+
+    @field_validator(*KHOANG_SO.keys())
+    @classmethod
+    def _so(cls, v, info):
+        lo, hi = KHOANG_SO[info.field_name]
+        if v is not None and not lo <= v <= hi:
+            raise ValueError("Giá trị phải từ %d đến %d" % (lo, hi))
+        return v
+
+
+@quan_tri.put("/trang-web/giao-dien")
+def doi_giao_dien(req: GiaoDienReq, db: Session = Depends(get_db)):
+    """Trường gửi null thì về mặc định; trường không gửi thì giữ nguyên."""
+    for ten in req.model_fields_set:
+        khoa, v = TIEN_TO_GD + ten, getattr(req, ten)
+        if v is None:
+            db.query(CauHinhTrangWeb).filter(CauHinhTrangWeb.Khoa == khoa).delete()
+        else:
+            gia_tri = str(v).lower() if ten in TRUONG_MAU else str(v)
             ghi = pg_insert(CauHinhTrangWeb).values(Khoa=khoa, GiaTri=gia_tri, NgayCapNhat=bay_gio_vn())
             db.execute(ghi.on_conflict_do_update(index_elements=[CauHinhTrangWeb.Khoa], set_={"GiaTri": gia_tri, "NgayCapNhat": bay_gio_vn()}))
     db.commit()
