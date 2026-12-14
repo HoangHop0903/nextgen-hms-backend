@@ -815,7 +815,7 @@ def get_patients_admin(response: Response, q: Optional[str] = Query(default=None
 
 @router.get("/patient/{ma_benh_nhan}")
 def get_patient_details_admin(ma_benh_nhan: str, db: Session = Depends(get_db)):
-    return chi_tiet_benh_nhan(db, _lay(db, BenhNhan, ma_benh_nhan, "Không tìm thấy bệnh nhân"))
+    return chi_tiet_benh_nhan(db, _lay(db, BenhNhan, ma_benh_nhan, "Không tìm thấy bệnh nhân"), day_du=True)
 
 
 @router.delete('/patients/{ma_bn}')

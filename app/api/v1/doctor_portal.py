@@ -296,7 +296,7 @@ def get_patient_details(ma_benh_nhan: str, doctor: BacSi = Depends(get_current_d
     bn = db.query(BenhNhan).filter(BenhNhan.MaBenhNhan == ma_benh_nhan).first()
     if bn is None or not _co_quyen_benh_nhan(db, doctor, ma_benh_nhan):
         raise HTTPException(status_code=404, detail="Không tìm thấy bệnh nhân")
-    lich_su = lich_su_kham(db, bn.MaBenhNhan)
+    lich_su = lich_su_kham(db, bn.MaBenhNhan, day_du=True)
     ket_qua = chi_tiet_benh_nhan(db, bn, lich_su=lich_su)
     don_thuoc = []
     for hien, goc in zip(ket_qua["LichSuKham"], lich_su):  # cùng thứ tự
@@ -304,6 +304,7 @@ def get_patient_details(ma_benh_nhan: str, doctor: BacSi = Depends(get_current_d
         hien["LaCuaToi"] = cua_toi
         if not cua_toi:
             hien["TrieuChung"] = None
+            hien["LamSang"], hien["CanLamSang"] = None, None     # khám lâm sàng và kết quả cận lâm sàng của bác sĩ khác: ẩn (cùng nguyên tắc với triệu chứng)
         d = goc["_don"]
         if d:
             don_thuoc.append({"MaDonThuoc": d["MaDonThuoc"], "MaPhieuKham": d["MaPhieuKham"], "NgayKe": d["NgayKe"], "BacSiKham": goc["BacSiKham"],

@@ -3,11 +3,12 @@ nên đi qua PhieuTiepNhan -> DatLichKham -> LichLamViec -> BacSi."""
 from sqlalchemy import desc
 from sqlalchemy.orm import Session
 
-from app.models.models import (BacSi, BenhNhan, ChiTietDonThuoc, DatLichKham, DonThuoc, HoSoBenhAn, LichLamViec,
-                               PhieuKham, PhieuTiepNhan, Thuoc)
+from app.models.models import (BacSi, BenhNhan, ChiTietChiDinhCLS, ChiTietDonThuoc, DatLichKham, DichVuCanLamSang, DonThuoc, HoSoBenhAn, KhamLamSang,
+                               LichLamViec, PhieuChiDinhCLS, PhieuKham, PhieuTiepNhan, Thuoc)
 
 
-def lich_su_kham(db: Session, ma_benh_nhan: str, ma_bac_si: str = None) -> list:
+def lich_su_kham(db: Session, ma_benh_nhan: str, ma_bac_si: str = None, day_du: bool = False) -> list:
+    """day_du=True: thêm khám lâm sàng + sinh hiệu (LamSang) và kết quả cận lâm sàng (CanLamSang) của từng lượt, dùng cho hồ sơ của bác sĩ / admin."""
     q = (db.query(PhieuKham, BacSi, DatLichKham.MaDatLich)
          .join(PhieuTiepNhan, PhieuTiepNhan.MaPhieuTiepNhan == PhieuKham.MaPhieuTiepNhan)
          .join(DatLichKham, DatLichKham.MaDatLich == PhieuTiepNhan.MaDatLich)
@@ -26,6 +27,19 @@ def lich_su_kham(db: Session, ma_benh_nhan: str, ma_bac_si: str = None) -> list:
                        .filter(ChiTietDonThuoc.MaDonThuoc.in_([d.MaDonThuoc for d in don.values()])).all()):
             chi_tiet.setdefault(ct.MaDonThuoc, []).append({"TenThuoc": th.TenThuoc, "DonViTinh": th.DonViTinh, "SoLuong": ct.SoLuong,
                                                            "LieuDung": ct.LieuDung, "SoNgayDung": ct.SoNgayDung})
+    lam_sang, cls = {}, {}
+    if day_du:
+        ma_ptn = [pk.MaPhieuTiepNhan for pk, _, _ in rows]
+        for k in db.query(KhamLamSang).filter(KhamLamSang.MaPhieuTiepNhan.in_(ma_ptn)).all():
+            lam_sang[k.MaPhieuTiepNhan] = {"Mach": k.Mach, "HuyetApTamThu": k.HuyetApTamThu, "HuyetApTamTruong": k.HuyetApTamTruong, "NhietDo": float(k.NhietDo) if k.NhietDo is not None else None,
+                                           "NhipTho": k.NhipTho, "SpO2": k.SpO2, "CanNang": float(k.CanNang) if k.CanNang is not None else None, "ChieuCao": float(k.ChieuCao) if k.ChieuCao is not None else None,
+                                           "BenhSu": k.BenhSu, "TienSuBanThan": k.TienSuBanThan, "TienSuGiaDinh": k.TienSuGiaDinh, "KhamToanThan": k.KhamToanThan, "KhamBoPhan": k.KhamBoPhan, "ChanDoanSoBo": k.ChanDoanSoBo}
+        for cd, ct, dv in (db.query(PhieuChiDinhCLS, ChiTietChiDinhCLS, DichVuCanLamSang)
+                           .join(ChiTietChiDinhCLS, ChiTietChiDinhCLS.MaChiDinh == PhieuChiDinhCLS.MaChiDinh)
+                           .join(DichVuCanLamSang, DichVuCanLamSang.MaDichVuCLS == ChiTietChiDinhCLS.MaDichVuCLS)
+                           .filter(PhieuChiDinhCLS.MaPhieuTiepNhan.in_(ma_ptn), ChiTietChiDinhCLS.TrangThai == "CoKetQua")
+                           .order_by(ChiTietChiDinhCLS.NgayCoKetQua, ChiTietChiDinhCLS.MaCTCD).all()):
+            cls.setdefault(cd.MaPhieuTiepNhan, []).append({"TenDichVu": dv.TenDichVu, "Nhom": dv.Nhom, "KetQua": ct.KetQua, "BatThuong": bool(ct.BatThuong), "NgayCoKetQua": ct.NgayCoKetQua})
     ket_qua = []
     for pk, bs, ma_dl in rows:
         d = don.get(pk.MaPhieuKham)
@@ -34,15 +48,16 @@ def lich_su_kham(db: Session, ma_benh_nhan: str, ma_bac_si: str = None) -> list:
                         "ChanDoan": pk.ChanDoan, "KetLuan": pk.KetLuan, "MaICD": pk.MaICD, "HuongXuTri": pk.HuongXuTri, "LoiDan": pk.LoiDan, "NgayTaiKham": pk.NgayTaiKham,
                         "BacSiKham": bs.HoTen, "TenBacSi": bs.HoTen,
                         "DonThuoc": [{k: v for k, v in t.items() if k != "DonViTinh"} for t in thuoc],
+                        **({"LamSang": lam_sang.get(pk.MaPhieuTiepNhan), "CanLamSang": cls.get(pk.MaPhieuTiepNhan, [])} if day_du else {}),
                         "_don": ({"MaDonThuoc": d.MaDonThuoc, "MaPhieuKham": pk.MaPhieuKham, "MaDatLich": ma_dl, "NgayKe": d.NgayKe, "GhiChu": d.GhiChu, "ChiTiet": thuoc} if d else None)})
     return ket_qua
 
 
-def chi_tiet_benh_nhan(db: Session, bn: BenhNhan, ma_bac_si: str = None, lich_su: list = None) -> dict:
+def chi_tiet_benh_nhan(db: Session, bn: BenhNhan, ma_bac_si: str = None, lich_su: list = None, day_du: bool = False) -> dict:
     """lich_su: kết quả lich_su_kham đã có sẵn (tránh truy vấn lại). Khóa bắt đầu bằng '_' là nội bộ, không trả ra ngoài."""
     hs = db.query(HoSoBenhAn).filter(HoSoBenhAn.MaBenhNhan == bn.MaBenhNhan).first()
     if lich_su is None:
-        lich_su = lich_su_kham(db, bn.MaBenhNhan, ma_bac_si)
+        lich_su = lich_su_kham(db, bn.MaBenhNhan, ma_bac_si, day_du)
     gan_nhat = next((p["KetLuan"] or p["ChanDoan"] for p in lich_su if p["KetLuan"] or p["ChanDoan"]), "")
     return {
         "BenhNhan": {"MaBenhNhan": bn.MaBenhNhan, "HoTen": bn.HoTen, "NgaySinh": bn.NgaySinh.isoformat() if bn.NgaySinh else None,
