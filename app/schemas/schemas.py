@@ -19,6 +19,7 @@ class _Doc(BaseModel):
 class LoginRequest(BaseModel):
     username: str
     password: str
+    remember: bool = False  # "Ghi nhớ đăng nhập": chỉ có tác dụng với vai trò BENHNHAN, CUUHO
 
 
 class LoginResponse(BaseModel):

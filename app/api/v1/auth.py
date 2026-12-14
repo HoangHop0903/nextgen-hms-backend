@@ -20,7 +20,7 @@ from app.api.v1.anh_ho_so import VAI_TRO_LOAI, luu_anh
 from app.core.security import get_password_hash, kiem_tra_mat_khau, lam_cham_gia, mat_khau_hop_le
 MAT_KHAU_GOOGLE = "google_oauth"  # giá trị đánh dấu tài khoản do Google tạo, chưa tự đặt mật khẩu
 from app.core.tien_ich import bay_gio_vn, tao_ma
-from app.core.xac_thuc import tai_khoan_tu_token, tao_token
+from app.core.xac_thuc import giai_ma_token, tai_khoan_tu_token, tao_token
 from app.models.cap_cuu import DoiCuuHo
 from app.models.models import BacSi, BenhNhan, NhanVien, TaiKhoan
 from app.schemas.schemas import GIOI_TINH, LoginRequest, LoginResponse, SDT as KieuSDT
@@ -162,7 +162,8 @@ def _ho_so_theo_vai_tro(db: Session, tk: TaiKhoan):
 
 
 @router.put("/profile")
-def update_profile(req: UpdateProfileRequest, request: Request, db: Session = Depends(get_db), current_user: TaiKhoan = Depends(get_current_user_account)):
+def update_profile(req: UpdateProfileRequest, request: Request, db: Session = Depends(get_db), current_user: TaiKhoan = Depends(get_current_user_account),
+                   token_hien_tai: str = Depends(oauth2_scheme)):
     token_moi = None
     if req.mat_khau:
         if current_user.MatKhau != MAT_KHAU_GOOGLE:  # tài khoản Google chưa có mật khẩu thì được đặt lần đầu
@@ -174,7 +175,8 @@ def update_profile(req: UpdateProfileRequest, request: Request, db: Session = De
                 raise HTTPException(status_code=400, detail="Mật khẩu hiện tại không đúng")
             GIOI_HAN_IP_TEN.xoa(khoa)
         current_user.MatKhau = _mat_khau_moi(req.mat_khau)
-        token_moi = tao_token(current_user.MaTaiKhoan, current_user.VaiTro, current_user.MatKhau)  # token cũ hết hiệu lực
+        ghi_nho = giai_ma_token(token_hien_tai).get("gn") is True  # phiên đang "ghi nhớ" thì token mới cũng vậy
+        token_moi = tao_token(current_user.MaTaiKhoan, current_user.VaiTro, current_user.MatKhau, ghi_nho)  # token cũ hết hiệu lực
     if req.email:
         email = _kiem_tra_email(req.email)
         if _email_da_dung(db, email, current_user.MaTaiKhoan):
@@ -238,7 +240,7 @@ def login(login_data: LoginRequest, request: Request, db: Session = Depends(get_
             db.commit()
         except ValueError:
             db.rollback()  # mật khẩu cũ quá dài để băm: vẫn cho đăng nhập, giữ nguyên
-    return LoginResponse(access_token=tao_token(user.MaTaiKhoan, user.VaiTro, user.MatKhau), token_type="bearer",
+    return LoginResponse(access_token=tao_token(user.MaTaiKhoan, user.VaiTro, user.MatKhau, login_data.remember), token_type="bearer",
                          role=user.VaiTro, ma_tai_khoan=user.MaTaiKhoan)
 
 

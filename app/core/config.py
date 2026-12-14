@@ -16,6 +16,7 @@ class Settings(BaseSettings):
     SECRET_KEY: str = Field(min_length=32)  # bắt buộc, tối thiểu 32 ký tự
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24  # 24 giờ
+    GHI_NHO_DANG_NHAP_NGAY: int = 30  # phiên "ghi nhớ đăng nhập" (chỉ BENHNHAN, CUUHO)
 
     @property
     def database_url(self) -> str:
