@@ -92,3 +92,55 @@ def muc(ten: str, v: float) -> str:
     if lu[0] <= v <= lu[1] or lu[2] <= v <= lu[3]:
         return "luu-y"
     return "tot"
+
+
+# ====================================================================== Kiểu APPLE WATCH, ca CHUYỂN NẶNG (dùng cho đội cứu hộ)
+# Chỉ những thứ Apple Watch thật sự đo/phát hiện được: nhịp tim, SpO2 (Blood Oxygen), HRV dạng SDNN, nhận định nhịp từ ứng dụng ECG (một đạo trình) và phát hiện té ngã.
+# KHÔNG có huyết áp và nhiệt độ cơ thể (Apple Watch không đo trực tiếp). Số là hàm thuần của (mã bệnh nhân, thời điểm): hỏi lại luôn nhất quán, trơn tru, đúng khoảng thực tế.
+# Mỗi bệnh nhân rơi vào một trong 4 kịch bản diễn biến nặng (chọn cố định theo mã), giá trị dao động quanh mức đặc trưng và xấu dần rồi giảm nhẹ theo chu kỳ ~4 phút.
+KICH_BAN_WATCH = (
+    # tên, nhịp tim (nền, biên), SpO2 (nền, biên), HRV ms (nền, biên), nhận định ECG, mức ECG
+    {"ten": "Suy hô hấp cấp", "mach": (118, 9), "spo2": (89.0, 2.2), "hrv": (19, 5), "ecg": "Nhịp nhanh xoang", "mucEcg": "luu-y", "nga": 0.25},
+    {"ten": "Rung nhĩ đáp ứng thất nhanh", "mach": (146, 11), "spo2": (93.0, 1.5), "hrv": (44, 12), "ecg": "Rung nhĩ", "mucEcg": "nguy-hiem", "nga": 0.2},
+    {"ten": "Nhịp chậm kèm ngất", "mach": (40, 3), "spo2": (91.5, 1.5), "hrv": (58, 10), "ecg": "Nhịp chậm", "mucEcg": "nguy-hiem", "nga": 1.0},
+    {"ten": "Sốc mất bù", "mach": (136, 8), "spo2": (92.0, 1.8), "hrv": (11, 3), "ecg": "Nhịp nhanh xoang", "mucEcg": "luu-y", "nga": 0.3},
+)
+KHOANG_WATCH = {"mach": (34, 178), "spo2": (80, 96), "hrv": (6, 80)}
+
+
+def kich_ban_watch(ma: str) -> dict:
+    return KICH_BAN_WATCH[int(_hat(ma, "kbw") * len(KICH_BAN_WATCH)) % len(KICH_BAN_WATCH)]
+
+
+def muc_watch(ten: str, v: float) -> str:
+    """Mức từng chỉ số kiểu Apple Watch (ngưỡng tham khảo người lớn, không thay đánh giá của bác sĩ)."""
+    if ten == "mach":
+        return "nguy-hiem" if (v >= 121 or v <= 44) else ("luu-y" if (v >= 101 or v <= 54) else "tot")
+    if ten == "spo2":
+        return "nguy-hiem" if v <= 91 else ("luu-y" if v <= 94 else "tot")
+    if ten == "hrv":
+        return "nguy-hiem" if v <= 15 else ("luu-y" if v <= 25 else "tot")
+    raise KeyError(ten)
+
+
+def do_watch_nang(ma: str, t: float) -> dict:
+    """Sinh hiệu kiểu Apple Watch của một ca CHUYỂN NẶNG tại thời điểm t (giây Unix). Trả dạng tương thích khung sinh hiệu ở giao diện (giaTri, muc, mucChung, batOn)."""
+    kb = kich_ban_watch(ma)
+    ph = lambda ten: 2 * math.pi * _hat(ma, ten)
+    n = lambda ten, ck: _nhieu(ma, ten, t, ck)
+    xau = 0.5 + 0.5 * math.sin(2 * math.pi * t / 240.0 + ph("xau"))          # 0..1: lúc xấu hơn / đỡ hơn, chu kỳ ~4 phút (trơn)
+    c = con(ma, t, 1.0)                                                      # cơn xấu đột ngột (ngắn)
+    m0, mb = kb["mach"]
+    mach = m0 + mb * (0.55 * (xau - 0.5) * 2 + 0.6 * n("w1", 2.4) + 0.35 * math.sin(2 * math.pi * t / 7.0 + ph("w2"))) + (0.6 * mb) * c * (1 if m0 > 90 else -0.5)
+    if kb["ecg"] == "Rung nhĩ":                                              # rung nhĩ: nhịp rất không đều, nhảy theo từng vài giây
+        mach += 4.0 * n("af", 2.2)
+    s0, sb = kb["spo2"]
+    spo2 = s0 + sb * (-0.6 * (xau - 0.5) * 2 + 0.5 * n("w3", 3.7) + 0.2 * math.sin(2 * math.pi * t / 13.0 + ph("w4"))) - 1.4 * c
+    h0, hb = kb["hrv"]
+    hrv = h0 + hb * (0.7 * n("w5", 6.0) - 0.5 * (xau - 0.5) * 2) - 2.0 * c
+    nga_gan = kb["nga"] >= 1.0 or _hat(ma, "nga") < kb["nga"]
+    phut_nga = int(3 + 12 * _hat(ma, "ngap")) if nga_gan else None
+    v = {"mach": int(round(max(KHOANG_WATCH["mach"][0], min(KHOANG_WATCH["mach"][1], mach)))), "spo2": int(round(max(KHOANG_WATCH["spo2"][0], min(KHOANG_WATCH["spo2"][1], spo2)))),
+         "hrv": int(round(max(KHOANG_WATCH["hrv"][0], min(KHOANG_WATCH["hrv"][1], hrv)))), "nhipEcg": kb["ecg"], "teNga": nga_gan, "phutSauTeNga": phut_nga}
+    muc_ = {"mach": muc_watch("mach", v["mach"]), "spo2": muc_watch("spo2", v["spo2"]), "hrv": muc_watch("hrv", v["hrv"]), "nhipEcg": kb["mucEcg"], "teNga": "nguy-hiem" if nga_gan else "tot"}
+    return {"nguon": "AppleWatch", "kichBan": kb["ten"], "giaTri": v, "muc": muc_, "mucChung": "Nang", "batOn": 1.0 if kb["ecg"] in ("Rung nhĩ",) else 0.6, "diemChung": None, "batThuong": []}
