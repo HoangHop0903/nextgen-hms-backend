@@ -14,7 +14,7 @@ from sqlalchemy import desc, func, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.core import ho_tro
+from app.core import ho_tro, sepay as cong_sepay
 from app.core.database import get_db
 from app.core.gioi_han import GioiHan, lay_ip
 from app.core.ho_so import chi_tiet_benh_nhan, lich_su_kham
@@ -320,8 +320,11 @@ def guest_booking(req: GuestBookingRequest, request: Request, db: Session = Depe
     GIOI_HAN_DAT_LICH_KHACH.chan_neu_vuot(ip)
     GIOI_HAN_DAT_LICH_KHACH.ghi(ip)
     vnpay_chon = (req.PhuongThucThanhToan or "").strip() == "VNPay"
+    sepay_chon = (req.PhuongThucThanhToan or "").strip() == "SePay"
     if vnpay_chon:
         _cau_hinh_vnpay()  # báo thiếu cấu hình trước khi tạo bất cứ dữ liệu nào
+    if sepay_chon:
+        cong_sepay.cau_hinh()  # như trên: thiếu cấu hình SePay thì 503 trước khi tạo tài khoản/lịch
 
     # Dữ liệu y tế: SĐT đã có tài khoản thì KHÔNG cho khách vô danh gắn lịch vào hồ sơ đó (bất kỳ ai biết SĐT cũng đặt được).
     if db.query(TaiKhoan.MaTaiKhoan).filter(TaiKhoan.TenDangNhap == req.SDT).first() is not None:
@@ -338,10 +341,15 @@ def guest_booking(req: GuestBookingRequest, request: Request, db: Session = Depe
     db.flush()
 
     dat_lich, hd = _tao_lich_va_hoa_don(db, bn.MaBenhNhan, req.MaLichLamViec, req.KhungGio, req.LyDoKham)
+    sepay = None
+    if sepay_chon:   # dựng thông tin chuyển khoản TRƯỚC khi commit: nếu số tiền không hợp lệ thì hủy cả đơn, không để lại tài khoản/lịch mồ côi
+        db.flush()
+        db.refresh(hd)
+        sepay = cong_sepay.thong_tin_qr(hd.MaHoaDon, hd.TongTien) if Decimal(hd.TongTien) > 0 else None
     db.commit()
     db.refresh(hd)
     payment_url = _url_thanh_toan(request, hd, guest=True) if vnpay_chon else ""
-    return {"message": "Tạo đơn đặt lịch thành công", "payment_url": payment_url, "username": req.SDT,
+    return {"message": "Tạo đơn đặt lịch thành công", "payment_url": payment_url, "sepay": sepay, "username": req.SDT,
             "password": mat_khau_moi,
             "MaDatLich": dat_lich.MaDatLich, "MaHoaDon": hd.MaHoaDon, "TongTien": float(hd.TongTien)}
 

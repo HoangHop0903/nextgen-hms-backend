@@ -15,6 +15,7 @@ from .trang_web import quan_tri as trang_web_quan_tri_router, cong_khai as trang
 from .can_lam_sang import bac_si as cls_bac_si_router, nhan_vien as cls_nhan_vien_router, quan_tri as cls_quan_tri_router, benh_nhan as cls_benh_nhan_router
 from .chuyen_khoa import bac_si as chuyen_khoa_bac_si_router, benh_nhan as chuyen_khoa_benh_nhan_router
 from .passkey import benh_nhan as passkey_benh_nhan_router
+from .sepay import benh_nhan as sepay_benh_nhan_router, cong_khai as sepay_cong_khai_router, quan_tri as sepay_quan_tri_router
 from .danh_gia import benh_nhan as danh_gia_benh_nhan_router, cong_khai as danh_gia_cong_khai_router, quan_tri as danh_gia_quan_tri_router
 from .cap_cuu import benh_nhan as cap_cuu_benh_nhan_router, doi as cap_cuu_doi_router, quan_tri as cap_cuu_quan_tri_router
 from .thong_bao_day import router as thong_bao_day_router
@@ -61,5 +62,8 @@ api_router.include_router(anh_dang_nhap_router, tags=["Photo"])
 # API công khai, chỉ đọc, không cần đăng nhập
 api_router.include_router(bai_viet_cong_khai_router, prefix="/public", tags=["Public"])
 api_router.include_router(danh_gia_cong_khai_router, prefix="/public", tags=["Public"])
+api_router.include_router(sepay_cong_khai_router, prefix="/public", tags=["Public"])
+api_router.include_router(sepay_benh_nhan_router, prefix="/patient", tags=["Patient Portal"])
+api_router.include_router(sepay_quan_tri_router, prefix="/admin", tags=["Admin Portal"], dependencies=[Depends(yeu_cau_vai_tro("ADMIN"))])
 api_router.include_router(anh_cong_khai_router, prefix="/public", tags=["Public"])
 api_router.include_router(trang_web_cong_khai_router, prefix="/public", tags=["Public"])

@@ -118,8 +118,9 @@ def huy_nhan_hien(request: Request, t: str = Query("", max_length=60)):
         GIOI_HAN_HUY_IP.ghi(lay_ip(request))
         return _trang("Liên kết không hợp lệ", "<p>Liên kết hủy nhận không đúng hoặc đã bị cắt bớt. Bạn có thể tắt việc nhận thư trong mục Hồ sơ y tế khi đăng nhập.</p>")
     return _trang("Hủy nhận thư quảng cáo",
-                  '<p>Bạn sẽ không nhận thư quảng cáo của ' + html_lib.escape(thuong_hieu.ten()) + ' nữa. Thư xác nhận lịch khám và hóa đơn vẫn được gửi bình thường.</p>'
-                  '<form method="post" action=""><button style="background:#2f5bff;color:#fff;border:0;border-radius:10px;padding:.7rem 1.3rem;font-size:1rem;font-weight:700;cursor:pointer">Xác nhận hủy nhận</button></form>')
+                  ('<p>Bạn sẽ không nhận thư quảng cáo của NextGen HMS nữa. Thư xác nhận lịch khám và hóa đơn vẫn được gửi bình thường.</p>'
+                   '<form method="post" action=""><button style="background:#2f5bff;color:#fff;border:0;border-radius:10px;padding:.7rem 1.3rem;font-size:1rem;font-weight:700;cursor:pointer">Xác nhận hủy nhận</button></form>'
+                   ).replace("NextGen HMS", html_lib.escape(thuong_hieu.ten())))
 
 
 @cong_khai.post("/email/unsubscribe")
