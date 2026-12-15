@@ -23,7 +23,7 @@ from app.core.thu_dien_tu import gui_phieu
 from app.core.tien_ich import bay_gio_vn, tao_ma
 from app.core.xac_thuc import tai_khoan_tu_token
 from app.models.models import (BacSi, BangGiaKham, BenhNhan, BenhNhanNguoiNha, CaKham, ChiTietChiDinhCLS, ChiTietHoaDon, ChuyenKhoa, DatLichKham, DichVuCanLamSang,
-                               HoaDon, HoSoBenhAn, LichLamViec, LichPhongKham, LichSuDatLich, NguoiNha, PhanHoiHoTro, PhieuTiepNhan,
+                               HoaDon, HoSoBenhAn, LichLamViec, LichPhongKham, LichSuDatLich, NguoiNha, PhanHoiHoTro, PhieuChiDinhCLS, PhieuTiepNhan,
                                PhongKham, TaiKhoan, Thuoc, ChiTietDonThuoc, YeuCauHoTro)
 from app.models.tri_lieu import BuoiTap
 from app.schemas.schemas import CCCD as KieuCCCD, GIOI_TINH, SDT as KieuSDT
@@ -398,6 +398,73 @@ def get_my_bookings(patient: BenhNhan = Depends(get_current_patient), db: Sessio
              "TrangThaiTiepNhan": tiep_nhan[b.MaDatLich].TrangThai if b.MaDatLich in tiep_nhan else None,
              "LichSu": lich_su.get(b.MaDatLich, [])}
             for b, ten_bs, ngay, ca, ph, ten_ck, bg in rows]
+
+
+def _cac_buoc_kham(ptn: PhieuTiepNhan, hoa_don: list, cls: list) -> list:
+    """Các bước của một lượt khám theo trạng thái thật. Bước đầu tiên chưa xong là 'dang' (bước hiện tại), sau đó là 'cho'."""
+    tt, so = ptn.TrangThai, ptn.SoThuTu
+    cls = [c for c in cls if c.TrangThai != "DaHuy"]
+    cls_chua_tra = [h for h in hoa_don if h.LoaiHoaDon == "CLS" and h.TrangThai != DA_TT]
+    cls_chua_ra = [c for c in cls if c.TrangThai != "CoKetQua"]
+    thuoc = [h for h in hoa_don if h.LoaiHoaDon == "Thuốc"]
+    xong_kham = tt in ("Chờ kết quả", "Có kết quả", "Hoàn thành") or (tt == "Đang khám" and bool(cls))
+    buoc = [("tiep-nhan", "Đã tiếp nhận", "Bạn đã được ghi nhận tại quầy" + (". Số thứ tự của bạn: %s" % so if so is not None else ""), "", True),
+            ("cho", "Chờ đến lượt khám", "Ngồi chờ gần phòng khám, nhân viên sẽ gọi số của bạn",
+             "Hãy ngồi chờ gần phòng khám. Khi nghe gọi số %s, bạn vào phòng." % so if so is not None else "Hãy ngồi chờ gần phòng khám, nhân viên sẽ gọi bạn.", tt != "Chờ khám"),
+            ("kham", "Bác sĩ khám cho bạn", "Bác sĩ hỏi bệnh và khám trực tiếp", "Bạn đang được bác sĩ khám. Hãy trả lời bác sĩ và làm theo hướng dẫn.", xong_kham)]
+    if cls:
+        if cls_chua_tra:
+            viec = "Bác sĩ đã chỉ định xét nghiệm. Hãy đến quầy thu ngân (hoặc mục Hóa đơn) để thanh toán, sau đó đi làm xét nghiệm."
+        elif cls_chua_ra:
+            viec = "Hãy đến nơi làm xét nghiệm theo chỉ dẫn của bác sĩ, rồi chờ có kết quả."
+        else:
+            viec = ""
+        buoc.append(("cls", "Làm xét nghiệm, chẩn đoán hình ảnh", "Thanh toán, làm xét nghiệm và chờ kết quả: " + ", ".join(c.TenDichVu for c in cls), viec, not cls_chua_tra and not cls_chua_ra))
+    buoc.append(("ket-luan", "Bác sĩ kết luận và dặn dò", "Bác sĩ xem kết quả, kết luận và kê đơn thuốc nếu cần",
+                 "Đã có kết quả. Hãy quay lại phòng khám để bác sĩ xem kết quả cho bạn." if tt == "Có kết quả" else "Bác sĩ đang hoàn tất kết luận cho bạn. Xin chờ thêm.", tt == "Hoàn thành"))
+    if thuoc:
+        buoc.append(("thuoc", "Thanh toán và nhận thuốc", "Thanh toán hóa đơn thuốc rồi nhận thuốc tại quầy",
+                     "Bác sĩ đã kê đơn thuốc. Hãy thanh toán hóa đơn thuốc tại quầy thu ngân (hoặc mục Hóa đơn), rồi nhận thuốc.",
+                     tt == "Hoàn thành" and all(h.TrangThai == DA_TT for h in thuoc)))
+    ra, hien = [], False
+    for ma, tieu_de, mo_ta, viec, xong in buoc:
+        if xong:
+            ra.append({"Ma": ma, "TieuDe": tieu_de, "MoTa": mo_ta, "TrangThai": "xong", "Viec": ""})
+        else:
+            ra.append({"Ma": ma, "TieuDe": tieu_de, "MoTa": mo_ta, "TrangThai": "cho" if hien else "dang", "Viec": "" if hien else viec})
+            hien = True
+    return ra
+
+
+@router.get("/visit-progress")
+def tien_trinh_kham(patient: BenhNhan = Depends(get_current_patient), db: Session = Depends(get_db)):
+    """Các lượt khám đang diễn ra (hôm nay hoặc còn dang dở) của bệnh nhân, kèm từng bước và việc cần làm tiếp theo."""
+    hom_nay = bay_gio_vn().date()
+    rows = (db.query(DatLichKham, PhieuTiepNhan, BacSi.HoTen, LichPhongKham.NgayKham, PhongKham, ChuyenKhoa.TenChuyenKhoa)
+            .join(PhieuTiepNhan, PhieuTiepNhan.MaDatLich == DatLichKham.MaDatLich)
+            .join(LichLamViec, LichLamViec.MaLichLamViec == DatLichKham.MaLichLamViec)
+            .join(BacSi, BacSi.MaBacSi == LichLamViec.MaBacSi)
+            .join(LichPhongKham, LichPhongKham.MaLichPhong == LichLamViec.MaLichPhong)
+            .join(PhongKham, PhongKham.MaPhong == LichPhongKham.MaPhong)
+            .join(ChuyenKhoa, ChuyenKhoa.MaChuyenKhoa == BacSi.MaChuyenKhoa)
+            .filter(DatLichKham.MaBenhNhan == patient.MaBenhNhan, DatLichKham.TrangThai != DA_HUY, PhieuTiepNhan.TrangThai != "Đã hủy",
+                    (LichPhongKham.NgayKham == hom_nay) | PhieuTiepNhan.TrangThai.in_(("Chờ khám", "Đang khám", "Chờ kết quả", "Có kết quả")))
+            .order_by(desc(PhieuTiepNhan.NgayTiepNhan)).limit(3).all())
+    kq = []
+    for dl, ptn, ten_bs, ngay, ph, ten_ck in rows:
+        hd = db.query(HoaDon).filter(HoaDon.MaDatLich == dl.MaDatLich).all()
+        cls = (db.query(ChiTietChiDinhCLS.TrangThai, DichVuCanLamSang.TenDichVu)
+               .join(PhieuChiDinhCLS, PhieuChiDinhCLS.MaChiDinh == ChiTietChiDinhCLS.MaChiDinh)
+               .join(DichVuCanLamSang, DichVuCanLamSang.MaDichVuCLS == ChiTietChiDinhCLS.MaDichVuCLS)
+               .filter(PhieuChiDinhCLS.MaPhieuTiepNhan == ptn.MaPhieuTiepNhan).all())
+        buoc = _cac_buoc_kham(ptn, hd, cls)
+        hien_tai = next((b for b in buoc if b["TrangThai"] == "dang"), None)
+        kham = [h for h in hd if h.LoaiHoaDon == "Khám"]
+        kq.append({"MaDatLich": dl.MaDatLich, "NgayKham": ngay, "KhungGio": _hhmm(dl.KhungGio), "TenBacSi": ten_bs, "TenChuyenKhoa": ten_ck,
+                   "TenPhong": ph.TenPhong, "Tang": ph.Tang, "Khu": ph.Khu, "SoThuTu": ptn.SoThuTu, "TrangThaiTiepNhan": ptn.TrangThai,
+                   "Buoc": buoc, "ViecTiepTheo": hien_tai["Viec"] if hien_tai else "", "DaXong": hien_tai is None,
+                   "CanhBao": "Phí khám chưa thanh toán. Vui lòng thanh toán tại quầy hoặc trong mục Hóa đơn." if any(h.TrangThai != DA_TT for h in kham) else ""})
+    return kq
 
 
 @router.put("/bookings/{ma_dat_lich}/cancel")
