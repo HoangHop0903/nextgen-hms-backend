@@ -8,9 +8,11 @@
 MỜI ĐỘI SẴN SÀNG GẦN NHẤT (trong 10 km, chưa bận). Lời mời mở GIAY_MOI giây; đội từ chối hoặc không trả lời thì mời đội gần kế tiếp.
 Tổng thời gian tìm tối đa TONG_CHO_GIAY giây, hết thì KhongCoNguoi và giao diện gợi ý gọi 115. Admin có thể giao ca bằng tay bất cứ lúc nào.
 
-Riêng tư: lời mời chỉ cho đội thấy khoảng cách và mô tả; tên, số điện thoại, tọa độ bệnh nhân chỉ lộ SAU KHI đội nhận (hoặc được admin giao).
+Riêng tư: lời mời cho đội thấy khoảng cách, mô tả VÀ (theo quyết định của chủ hệ thống, để đội nắm tình hình trước khi nhận) hồ sơ y tế tóm tắt + sinh hiệu mô phỏng
+(GET /rescue/invitations/{ma}/patient|vitals, chỉ đội đang có lời mời còn hạn; lời mời hết hạn hoặc ca kết thúc thì 404). Số điện thoại và tọa độ bệnh nhân vẫn chỉ lộ SAU KHI đội nhận (hoặc được admin giao).
 Bệnh nhân chỉ thấy vị trí xe khi đội đã nhận và ca còn đang xử lý. Đội tắt sẵn sàng thì tọa độ bị xóa."""
 import datetime
+import logging
 import math
 from typing import Optional
 
@@ -21,13 +23,15 @@ from sqlalchemy.orm import Session
 
 from app.api.v1.admin_portal import _them_tai_khoan
 from app.api.v1.patient_portal import get_current_patient
+from app.api.v1.sinh_hieu import _tra_ve as sinh_hieu_mo_phong
 from app.core.database import get_db
 from app.core import thong_bao_day
 from app.core.gioi_han import GioiHan
+from app.core.ho_so import lich_su_kham
 from app.core.tien_ich import bay_gio_vn, tao_ma
 from app.core.xac_thuc import lay_tai_khoan_hien_tai, oauth2_scheme, tai_khoan_tu_token
 from app.models.cap_cuu import DoiCuuHo, LoiMoiCapCuu, YeuCauCapCuu
-from app.models.models import BenhNhan, TaiKhoan
+from app.models.models import BenhNhan, HoSoBenhAn, TaiKhoan
 from app.schemas.schemas import SDT as KieuSDT
 
 benh_nhan = APIRouter()
@@ -45,6 +49,9 @@ GIOI_HAN_TAO = GioiHan(toi_da=3, cua_so_giay=10 * 60)       # theo bệnh nhân
 GIOI_HAN_VI_TRI = GioiHan(toi_da=40, cua_so_giay=60)        # theo đội (gửi vị trí mỗi ~10 giây)
 GIOI_HAN_DOI_TRUC = GioiHan(toi_da=20, cua_so_giay=10 * 60)  # theo đội
 GIOI_HAN_TAO_DOI = GioiHan(toi_da=10, cua_so_giay=10 * 60)   # theo tài khoản admin
+GIOI_HAN_XEM_HO_SO = GioiHan(toi_da=30, cua_so_giay=60)       # theo đội: tải hồ sơ (mỗi lời mời/ca tải 1 lần)
+GIOI_HAN_SINH_HIEU = GioiHan(toi_da=240, cua_so_giay=60)      # theo đội: sinh hiệu, giao diện hỏi 3 giây/lần cho MỖI lời mời đang mở (đủ cho khoảng 10 lời mời cùng lúc)
+log = logging.getLogger(__name__)
 
 
 def khoang_cach_km(v1: float, k1: float, v2: float, k2: float) -> float:
@@ -419,6 +426,82 @@ def _ca_cua_toi(db: Session, d: DoiCuuHo, ma: str) -> YeuCauCapCuu:
         db.rollback()
         raise HTTPException(status_code=404, detail="Không tìm thấy ca cấp cứu đang nhận")
     return yc
+
+
+# ---- Hồ sơ tóm tắt + sinh hiệu cho đội (lời mời còn hạn hoặc ca đang nhận). KHÔNG trả: CCCD, BHYT, địa chỉ, số điện thoại, tọa độ.
+def _benh_nhan_cua_loi_moi(db: Session, d: DoiCuuHo, ma_loi_moi: str) -> str:
+    """Đội phải đang SẴN SÀNG (khớp /state: tắt sẵn sàng thì không còn thấy lời mời) và lời mời còn hạn cho yêu cầu còn đang tìm đội."""
+    bay_gio = bay_gio_vn()
+    r = None if not d.DangTruc else (db.query(LoiMoiCapCuu.MaLoiMoi, YeuCauCapCuu.MaBenhNhan).join(YeuCauCapCuu, YeuCauCapCuu.MaYeuCau == LoiMoiCapCuu.MaYeuCau)
+         .filter(LoiMoiCapCuu.MaLoiMoi == ma_loi_moi, LoiMoiCapCuu.MaDoi == d.MaDoi, LoiMoiCapCuu.TrangThai == "ChoPhanHoi", LoiMoiCapCuu.HetHan > bay_gio,
+                 YeuCauCapCuu.TrangThai == "TimBacSi").first())
+    if not r:
+        raise HTTPException(status_code=404, detail="Không tìm thấy lời mời còn hiệu lực")
+    return r[1]
+
+
+def _benh_nhan_cua_ca(db: Session, d: DoiCuuHo, ma_yeu_cau: str) -> str:
+    ma = (db.query(YeuCauCapCuu.MaBenhNhan).filter(YeuCauCapCuu.MaYeuCau == ma_yeu_cau, YeuCauCapCuu.MaDoi == d.MaDoi, YeuCauCapCuu.TrangThai.in_(DANG_LAM)).scalar())
+    if not ma:
+        raise HTTPException(status_code=404, detail="Không tìm thấy ca cấp cứu đang nhận")
+    return ma
+
+
+THANG_KET_LUAN = 12   # chỉ trả kết luận khám trong ngần này tháng gần đây (kèm ngày), không kéo chẩn đoán cũ nhiều năm
+
+
+def _ho_so_tom_tat(db: Session, ma_benh_nhan: str, sau_khi_nhan: bool) -> dict:
+    """Lời mời (chưa nhận): họ tên, tuổi, giới tính, dị ứng, tiền sử bệnh, kết luận khám 12 tháng gần nhất. Sau khi nhận ca thêm ghi chú hồ sơ (chữ tự do do nhân viên nhập,
+    có thể chứa liên lạc/địa chỉ nên không lộ trước khi nhận)."""
+    bn = db.query(BenhNhan).filter(BenhNhan.MaBenhNhan == ma_benh_nhan).first()
+    if bn is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy bệnh nhân")
+    hs = db.query(HoSoBenhAn).filter(HoSoBenhAn.MaBenhNhan == ma_benh_nhan).first()
+    hom_nay = bay_gio_vn().date()
+    tuoi = hom_nay.year - bn.NgaySinh.year - ((hom_nay.month, hom_nay.day) < (bn.NgaySinh.month, bn.NgaySinh.day)) if bn.NgaySinh else None
+    moc = hom_nay - datetime.timedelta(days=30 * THANG_KET_LUAN)
+    gan_nhat = ""
+    for p in lich_su_kham(db, ma_benh_nhan, None, False):
+        ngay = p.get("NgayKham"); ngay = ngay.date() if isinstance(ngay, datetime.datetime) else ngay
+        if (p.get("KetLuan") or p.get("ChanDoan")) and ngay and ngay >= moc:
+            gan_nhat = "%s (khám ngày %s)" % (p.get("KetLuan") or p.get("ChanDoan"), ngay.strftime("%d/%m/%Y")); break
+    kq = {"hoTen": bn.HoTen, "tuoi": tuoi, "gioiTinh": bn.GioiTinh, "tienSuDiUng": bn.TienSuDiUng or "", "tienSuBenh": (hs.TienSuBenh if hs and hs.TienSuBenh else ""), "ketLuanGanNhat": gan_nhat}
+    if sau_khi_nhan:
+        kq["ghiChuHoSo"] = hs.GhiChu if hs and hs.GhiChu else ""
+    return kq
+
+
+def _xem(d: DoiCuuHo, ma_benh_nhan: str, noi: str, ma: str, ho_so: bool, db: Session) -> dict:
+    if not ho_so:
+        GIOI_HAN_SINH_HIEU.chan_neu_vuot(d.MaDoi); GIOI_HAN_SINH_HIEU.ghi(d.MaDoi)
+        return sinh_hieu_mo_phong(db, ma_benh_nhan)   # cùng dạng với /doctor/patient/{ma}/vitals để dùng chung khung sinh hiệu ở giao diện
+    GIOI_HAN_XEM_HO_SO.chan_neu_vuot(d.MaDoi); GIOI_HAN_XEM_HO_SO.ghi(d.MaDoi)
+    # nhật ký truy cập hồ sơ: log + (với lời mời) cột DaXemHoSo trong CSDL, bằng chứng bền đội nào đã xem hồ sơ bệnh nhân nào
+    log.info("Đội cứu hộ %s xem hồ sơ bệnh nhân %s (%s %s)", d.MaDoi, ma_benh_nhan, noi, ma)
+    if noi == "lời mời":
+        db.query(LoiMoiCapCuu).filter(LoiMoiCapCuu.MaLoiMoi == ma, LoiMoiCapCuu.DaXemHoSo.is_(None)).update({"DaXemHoSo": bay_gio_vn()})
+        db.commit()
+    return {"benhNhan": _ho_so_tom_tat(db, ma_benh_nhan, noi == "ca"), "sinhHieu": sinh_hieu_mo_phong(db, ma_benh_nhan)}
+
+
+@doi.get("/invitations/{ma}/patient")
+def ho_so_loi_moi(ma: str, d: DoiCuuHo = Depends(get_current_rescue), db: Session = Depends(get_db)):
+    return _xem(d, _benh_nhan_cua_loi_moi(db, d, ma), "lời mời", ma, True, db)
+
+
+@doi.get("/invitations/{ma}/vitals")
+def sinh_hieu_loi_moi(ma: str, d: DoiCuuHo = Depends(get_current_rescue), db: Session = Depends(get_db)):
+    return _xem(d, _benh_nhan_cua_loi_moi(db, d, ma), "lời mời", ma, False, db)
+
+
+@doi.get("/{ma}/patient")
+def ho_so_ca(ma: str, d: DoiCuuHo = Depends(get_current_rescue), db: Session = Depends(get_db)):
+    return _xem(d, _benh_nhan_cua_ca(db, d, ma), "ca", ma, True, db)
+
+
+@doi.get("/{ma}/vitals")
+def sinh_hieu_ca(ma: str, d: DoiCuuHo = Depends(get_current_rescue), db: Session = Depends(get_db)):
+    return _xem(d, _benh_nhan_cua_ca(db, d, ma), "ca", ma, False, db)
 
 
 _BUOC_TIEP = {"DaNhan": ("DangDen",), "DangDen": ("DaDen",), "DaDen": ("ChuyenVien", "HoanThanh"), "ChuyenVien": ("HoanThanh",)}

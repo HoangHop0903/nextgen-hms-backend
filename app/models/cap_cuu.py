@@ -59,6 +59,7 @@ class LoiMoiCapCuu(Base):
     TrangThai = Column(String(10), nullable=False, server_default='ChoPhanHoi')
     NgayGui = Column(DateTime, nullable=False, server_default=text('now()'))
     HetHan = Column(DateTime, nullable=False)
+    DaXemHoSo = Column(DateTime)   # lần đầu đội tải hồ sơ bệnh nhân qua lời mời này (43_loi_moi_da_xem_ho_so.sql)
 
 
 class DangKyDay(Base):
