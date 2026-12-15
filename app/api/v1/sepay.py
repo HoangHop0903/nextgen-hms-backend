@@ -66,7 +66,7 @@ def mo_phong_xac_nhan(req: PaymentReq, patient: BenhNhan = Depends(get_current_p
     """Giả lập "đã chuyển khoản": ghi hóa đơn Đã thanh toán với hình thức 'MoPhong' (KHÔNG có tiền thật). Chỉ khi chế độ mô phỏng đang bật (chưa cấu hình SePay thật);
     chỉ hóa đơn CỦA CHÍNH bệnh nhân; số tiền luôn là TongTien trong CSDL. Mỗi hóa đơn chỉ thanh toán một lần (lần hai 409)."""
     if not cong_sepay.mo_phong_bat():
-        raise HTTPException(status_code=403, detail="Thanh toán mô phỏng không bật")
+        raise HTTPException(status_code=403, detail="Chưa mở thanh toán chuyển khoản trực tuyến")
     hd = _kiem_hoa_don_thanh_toan(db, req.MaHoaDon, patient)
     # Thứ tự khóa thống nhất: DatLichKham rồi HoaDon; kiểm lại SAU khi khóa (hai lần bấm đồng thời, hủy lịch xen giữa)
     dl = db.query(DatLichKham).filter(DatLichKham.MaDatLich == hd.MaDatLich).with_for_update().first()
@@ -83,11 +83,11 @@ def mo_phong_xac_nhan(req: PaymentReq, patient: BenhNhan = Depends(get_current_p
     hd.NgayThanhToan = max(bay_gio_vn(), hd.NgayLap)
     # dấu vết kiểm toán: mã giao dịch ÂM (không đụng mã thật của SePay), ngân hàng ghi rõ MÔ PHỎNG
     db.add(GiaoDichSePay(MaSePay=-(secrets.randbelow(10 ** 15) + 1), MaHoaDon=hd.MaHoaDon, SoTien=tt["soTien"], NoiDung=tt["noiDung"], NganHang="MÔ PHỎNG", SoTaiKhoan=tt["soTaiKhoan"],
-                         KetQua="DaThanhToan", GhiChu="Thanh toán mô phỏng, không có tiền thật", NgayNhan=bay_gio_vn()))
+                         KetQua="DaThanhToan", GhiChu="Xác nhận trực tiếp trên hệ thống", NgayNhan=bay_gio_vn()))
     db.commit()
     if hd.LoaiHoaDon == "Khám":
         gui_phieu(db, dl.MaDatLich, "da_thanh_toan")   # thư xác nhận; lỗi gửi thư được nuốt
-    return {"message": "Thanh toán mô phỏng thành công", "maHoaDon": hd.MaHoaDon, "trangThai": DA_TT, "moPhong": True}
+    return {"message": "Thanh toán thành công", "maHoaDon": hd.MaHoaDon, "trangThai": DA_TT, "moPhong": True}
 
 
 # ------------------------------------------------------------------ SePay gọi về

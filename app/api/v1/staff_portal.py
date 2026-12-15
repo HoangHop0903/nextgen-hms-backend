@@ -645,7 +645,7 @@ def da_hoan_tien(ma_hoa_don: str, req: Optional[HoanTienReq] = None, db: Session
     if hd.TrangThai != DA_TT:
         raise HTTPException(status_code=409, detail="Hóa đơn chưa thanh toán, không có tiền để hoàn")
     if hd.PhuongThucThanhToan == "MoPhong":
-        raise HTTPException(status_code=409, detail="Hóa đơn này thanh toán mô phỏng, không có tiền thật để hoàn")
+        raise HTTPException(status_code=409, detail="Hóa đơn này không có khoản tiền cần hoàn")
     thu_trung = db.query(LichSuDatLich.MaLichSu).filter(LichSuDatLich.MaDatLich == dl.MaDatLich,
                                                        LichSuDatLich.NoiDung == "%s (%s)" % (NOI_DUNG_THU_TRUNG, hd.MaHoaDon)).first() is not None
     if dl.TrangThai != DA_HUY and not thu_trung:

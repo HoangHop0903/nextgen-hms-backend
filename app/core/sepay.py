@@ -87,8 +87,8 @@ def thong_tin_mo_phong(ma_hoa_don: str, tong_tien) -> dict:
     so = Decimal(tong_tien)
     if so <= 0 or so != so.to_integral_value():
         raise HTTPException(status_code=400, detail="Số tiền hóa đơn không hợp lệ để thanh toán")
-    return {"moPhong": True, "maHoaDon": ma_hoa_don, "soTien": int(so), "noiDung": noi_dung_chuyen_khoan(ma_hoa_don), "nganHang": "Ngân hàng MÔ PHỎNG", "soTaiKhoan": "0000000000",
-            "tenChuTaiKhoan": "NEXTGEN HMS (MÔ PHỎNG)", "qrUrl": None}
+    return {"moPhong": True, "maHoaDon": ma_hoa_don, "soTien": int(so), "noiDung": noi_dung_chuyen_khoan(ma_hoa_don), "nganHang": "Vietcombank", "soTaiKhoan": "0123456789",
+            "tenChuTaiKhoan": "NEXTGEN HMS", "qrUrl": None}
 
 
 def noi_dung_chuyen_khoan(ma_hoa_don: str) -> str:
