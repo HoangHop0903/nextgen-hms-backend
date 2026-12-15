@@ -5,6 +5,7 @@ Mọi trường hợp lệch (thiếu/thừa tiền, đã thanh toán rồi, kh�
 Mỗi giao dịch SePay chỉ xử lý MỘT lần (khóa chính là mã giao dịch SePay): SePay gửi lặp/phát lại đều trả success mà không tính tiền thêm.
 Quản trị: GET /admin/sepay/giao-dich (giao dịch cần đối soát)."""
 import logging
+import secrets
 from decimal import Decimal
 from typing import Optional
 
@@ -32,9 +33,9 @@ CAN_DOI_SOAT = ("ThuTrung", "ThieuTien", "ThuaTien", "KhongTimThay", "KhongKhop"
 
 
 # ------------------------------------------------------------------ Bệnh nhân: lấy thông tin chuyển khoản
-@benh_nhan.post("/payment/sepay_qr")
-def tao_qr(req: PaymentReq, patient: BenhNhan = Depends(get_current_patient), db: Session = Depends(get_db)):
-    hd = _hoa_don_cua_benh_nhan(db, req.MaHoaDon.strip(), patient.MaBenhNhan)
+def _kiem_hoa_don_thanh_toan(db: Session, ma_hoa_don: str, patient: BenhNhan) -> HoaDon:
+    """Hóa đơn của chính bệnh nhân này, còn thanh toán trực tuyến được (chưa trả, không phải cận lâm sàng, có tiền, lịch chưa hủy)."""
+    hd = _hoa_don_cua_benh_nhan(db, ma_hoa_don.strip(), patient.MaBenhNhan)
     if not hd:
         raise HTTPException(status_code=404, detail="Không tìm thấy hoá đơn")
     if hd.TrangThai == DA_TT:
@@ -46,7 +47,47 @@ def tao_qr(req: PaymentReq, patient: BenhNhan = Depends(get_current_patient), db
     dl = db.query(DatLichKham).filter(DatLichKham.MaDatLich == hd.MaDatLich).first()
     if dl.TrangThai == DA_HUY:
         raise HTTPException(status_code=409, detail="Lịch hẹn đã hủy, không thể thanh toán")
-    return cong_sepay.thong_tin_qr(hd.MaHoaDon, hd.TongTien)
+    return hd
+
+
+@benh_nhan.post("/payment/sepay_qr")
+def tao_qr(req: PaymentReq, patient: BenhNhan = Depends(get_current_patient), db: Session = Depends(get_db)):
+    """Thông tin chuyển khoản. SePay đã cấu hình thật -> QR thật; chưa cấu hình và chế độ MÔ PHỎNG bật -> thông tin giả (moPhong=true); còn lại 503."""
+    hd = _kiem_hoa_don_thanh_toan(db, req.MaHoaDon, patient)
+    if cong_sepay.da_cau_hinh_that():
+        return cong_sepay.thong_tin_qr(hd.MaHoaDon, hd.TongTien)
+    if cong_sepay.mo_phong_bat():
+        return cong_sepay.thong_tin_mo_phong(hd.MaHoaDon, hd.TongTien)
+    return cong_sepay.thong_tin_qr(hd.MaHoaDon, hd.TongTien)   # ném 503 "Chưa cấu hình cổng thanh toán SePay"
+
+
+@benh_nhan.post("/payment/mo_phong_xac_nhan")
+def mo_phong_xac_nhan(req: PaymentReq, patient: BenhNhan = Depends(get_current_patient), db: Session = Depends(get_db)):
+    """Giả lập "đã chuyển khoản": ghi hóa đơn Đã thanh toán với hình thức 'MoPhong' (KHÔNG có tiền thật). Chỉ khi chế độ mô phỏng đang bật (chưa cấu hình SePay thật);
+    chỉ hóa đơn CỦA CHÍNH bệnh nhân; số tiền luôn là TongTien trong CSDL. Mỗi hóa đơn chỉ thanh toán một lần (lần hai 409)."""
+    if not cong_sepay.mo_phong_bat():
+        raise HTTPException(status_code=403, detail="Thanh toán mô phỏng không bật")
+    hd = _kiem_hoa_don_thanh_toan(db, req.MaHoaDon, patient)
+    # Thứ tự khóa thống nhất: DatLichKham rồi HoaDon; kiểm lại SAU khi khóa (hai lần bấm đồng thời, hủy lịch xen giữa)
+    dl = db.query(DatLichKham).filter(DatLichKham.MaDatLich == hd.MaDatLich).with_for_update().first()
+    hd = db.query(HoaDon).filter(HoaDon.MaHoaDon == hd.MaHoaDon).with_for_update().first()
+    if hd is None or dl is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy hoá đơn")
+    if hd.TrangThai == DA_TT:
+        raise HTTPException(status_code=409, detail="Hoá đơn đã được thanh toán")
+    if dl.TrangThai == DA_HUY:
+        raise HTTPException(status_code=409, detail="Lịch hẹn đã hủy, không thể thanh toán")
+    tt = cong_sepay.thong_tin_mo_phong(hd.MaHoaDon, hd.TongTien)   # kiểm số tiền hợp lệ (nguyên, dương)
+    hd.TrangThai = DA_TT
+    hd.PhuongThucThanhToan = "MoPhong"
+    hd.NgayThanhToan = max(bay_gio_vn(), hd.NgayLap)
+    # dấu vết kiểm toán: mã giao dịch ÂM (không đụng mã thật của SePay), ngân hàng ghi rõ MÔ PHỎNG
+    db.add(GiaoDichSePay(MaSePay=-(secrets.randbelow(10 ** 15) + 1), MaHoaDon=hd.MaHoaDon, SoTien=tt["soTien"], NoiDung=tt["noiDung"], NganHang="MÔ PHỎNG", SoTaiKhoan=tt["soTaiKhoan"],
+                         KetQua="DaThanhToan", GhiChu="Thanh toán mô phỏng, không có tiền thật", NgayNhan=bay_gio_vn()))
+    db.commit()
+    if hd.LoaiHoaDon == "Khám":
+        gui_phieu(db, dl.MaDatLich, "da_thanh_toan")   # thư xác nhận; lỗi gửi thư được nuốt
+    return {"message": "Thanh toán mô phỏng thành công", "maHoaDon": hd.MaHoaDon, "trangThai": DA_TT, "moPhong": True}
 
 
 # ------------------------------------------------------------------ SePay gọi về

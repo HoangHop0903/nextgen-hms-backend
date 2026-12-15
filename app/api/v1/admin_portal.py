@@ -66,7 +66,7 @@ def get_stats(db: Session = Depends(get_db)):
                 .filter(extract('year', DatLichKham.NgayDat) == nam).group_by(extract('month', DatLichKham.NgayDat)).all())
     # doanh thu tính theo ngày thanh toán thực tế của hóa đơn đã thanh toán (khám + thuốc)
     thu = dict(db.query(extract('month', HoaDon.NgayThanhToan), func.sum(HoaDon.TongTien))
-               .filter(extract('year', HoaDon.NgayThanhToan) == nam, HoaDon.TrangThai == 'Đã thanh toán')
+               .filter(extract('year', HoaDon.NgayThanhToan) == nam, HoaDon.TrangThai == 'Đã thanh toán', HoaDon.PhuongThucThanhToan != 'MoPhong')   # mô phỏng: không có tiền thật
                .group_by(extract('month', HoaDon.NgayThanhToan)).all())
     monthly_data = []
     for m in range(1, 13):

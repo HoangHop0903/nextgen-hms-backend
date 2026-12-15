@@ -4,6 +4,7 @@ SEPAY_ACCOUNT_NO (số tài khoản nhận), SEPAY_ACCOUNT_NAME (tên chủ tài
 phải trùng cấu hình "Cấu trúc mã thanh toán" trên my.sepay.vn), SEPAY_QR_URL (mặc định https://qr.sepay.vn/img).
 Nội dung chuyển khoản = <tiền tố><mã hóa đơn> (ví dụ HMSHD7K2M9QX1). Số tiền, hóa đơn LUÔN lấy từ CSDL; không tin gì từ phía khách."""
 import hmac
+import logging
 import os
 import re
 from decimal import Decimal
@@ -60,6 +61,36 @@ def cau_hinh() -> dict:
     return {"ngan_hang": ngan_hang, "so_tk": so_tk, "ten_tk": _env("SEPAY_ACCOUNT_NAME")[:60] or None, "qr": qr, "tien_to": tien_to()}
 
 
+def da_cau_hinh_that() -> bool:
+    """Đã đặt đủ khóa, ngân hàng, số tài khoản hợp lệ: dùng SePay THẬT (khi đó chế độ mô phỏng tự tắt)."""
+    try:
+        cau_hinh()
+        return True
+    except HTTPException:
+        return False
+
+
+def mo_phong_bat() -> bool:
+    """Thanh toán MÔ PHỎNG (không có tiền thật) chỉ bật khi CHƯA cấu hình SePay thật và biến THANH_TOAN_MO_PHONG khác "0". Cấu hình SePay thật là mô phỏng tự tắt."""
+    if _env("THANH_TOAN_MO_PHONG", "1") == "0":
+        return False
+    co_bien = [k for k in ("SEPAY_API_KEY", "SEPAY_BANK", "SEPAY_ACCOUNT_NO") if _env(k)]
+    if co_bien:   # ĐÃ đặt (dù chỉ một) biến SePay thật: coi như đang dùng SePay thật, mô phỏng TẮT (cấu hình sai thì thanh toán báo 503, không mở lối trả giả)
+        if not da_cau_hinh_that():
+            logging.getLogger(__name__).warning("SePay cấu hình chưa đúng hoặc chưa đủ (%s): thanh toán SePay báo lỗi 503, thanh toán mô phỏng đã TẮT", ", ".join(co_bien))
+        return False
+    return True
+
+
+def thong_tin_mo_phong(ma_hoa_don: str, tong_tien) -> dict:
+    """Thông tin hiển thị trong hộp thoại thanh toán MÔ PHỎNG: không có QR thật, tài khoản giả. Số tiền và nội dung vẫn do máy chủ quyết."""
+    so = Decimal(tong_tien)
+    if so <= 0 or so != so.to_integral_value():
+        raise HTTPException(status_code=400, detail="Số tiền hóa đơn không hợp lệ để thanh toán")
+    return {"moPhong": True, "maHoaDon": ma_hoa_don, "soTien": int(so), "noiDung": noi_dung_chuyen_khoan(ma_hoa_don), "nganHang": "Ngân hàng MÔ PHỎNG", "soTaiKhoan": "0000000000",
+            "tenChuTaiKhoan": "NEXTGEN HMS (MÔ PHỎNG)", "qrUrl": None}
+
+
 def noi_dung_chuyen_khoan(ma_hoa_don: str) -> str:
     return tien_to() + re.sub(r"[^A-Za-z0-9]", "", ma_hoa_don).upper()
 
@@ -71,7 +102,7 @@ def thong_tin_qr(ma_hoa_don: str, tong_tien) -> dict:
         raise HTTPException(status_code=400, detail="Số tiền hóa đơn không hợp lệ để thanh toán chuyển khoản")
     c, nd = cau_hinh(), noi_dung_chuyen_khoan(ma_hoa_don)
     url = "%s?acc=%s&bank=%s&amount=%d&des=%s" % (c["qr"], quote(c["so_tk"], safe=""), quote(c["ngan_hang"], safe=""), int(so), quote(nd, safe=""))
-    return {"maHoaDon": ma_hoa_don, "soTien": int(so), "noiDung": nd, "nganHang": c["ngan_hang"], "soTaiKhoan": c["so_tk"], "tenChuTaiKhoan": c["ten_tk"], "qrUrl": url}
+    return {"moPhong": False, "maHoaDon": ma_hoa_don, "soTien": int(so), "noiDung": nd, "nganHang": c["ngan_hang"], "soTaiKhoan": c["so_tk"], "tenChuTaiKhoan": c["ten_tk"], "qrUrl": url}
 
 
 def khoa_dung(header_authorization: Optional[str]) -> bool:

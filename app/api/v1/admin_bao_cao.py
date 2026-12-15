@@ -93,7 +93,8 @@ def bao_cao_tong_quan(tuNgay: Optional[datetime.date] = None, denNgay: Optional[
     tu_dt, den_dt = datetime.datetime.combine(tu, datetime.time.min), _het_ngay(den)
 
     # --- tiền: hóa đơn đã thanh toán trong khoảng
-    dk_tien = [HoaDon.TrangThai == DA_TT, HoaDon.NgayThanhToan >= tu_dt, HoaDon.NgayThanhToan < den_dt]
+    # thanh toán MÔ PHỎNG (hình thức 'MoPhong', không có tiền thật) KHÔNG tính vào doanh thu
+    dk_tien = [HoaDon.TrangThai == DA_TT, HoaDon.PhuongThucThanhToan != "MoPhong", HoaDon.NgayThanhToan >= tu_dt, HoaDon.NgayThanhToan < den_dt]
     q_tien = _loc_phu(_hoa_don_goc(db, HoaDon.LoaiHoaDon, func.sum(HoaDon.TongTien), func.count(HoaDon.MaHoaDon)).filter(*dk_tien), maChuyenKhoa, maBacSi)
     theo_loai = {loai: (_tien(tong), n) for loai, tong, n in q_tien.group_by(HoaDon.LoaiHoaDon).all()}
     doanh_thu_gop = sum(t for t, _ in theo_loai.values())

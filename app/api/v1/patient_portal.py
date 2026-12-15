@@ -323,8 +323,8 @@ def guest_booking(req: GuestBookingRequest, request: Request, db: Session = Depe
     sepay_chon = (req.PhuongThucThanhToan or "").strip() == "SePay"
     if vnpay_chon:
         _cau_hinh_vnpay()  # báo thiếu cấu hình trước khi tạo bất cứ dữ liệu nào
-    if sepay_chon:
-        cong_sepay.cau_hinh()  # như trên: thiếu cấu hình SePay thì 503 trước khi tạo tài khoản/lịch
+    if sepay_chon and not cong_sepay.mo_phong_bat():
+        cong_sepay.cau_hinh()  # như trên: thiếu cấu hình SePay (và không ở chế độ mô phỏng) thì 503 trước khi tạo tài khoản/lịch
 
     # Dữ liệu y tế: SĐT đã có tài khoản thì KHÔNG cho khách vô danh gắn lịch vào hồ sơ đó (bất kỳ ai biết SĐT cũng đặt được).
     if db.query(TaiKhoan.MaTaiKhoan).filter(TaiKhoan.TenDangNhap == req.SDT).first() is not None:
@@ -345,7 +345,8 @@ def guest_booking(req: GuestBookingRequest, request: Request, db: Session = Depe
     if sepay_chon:   # dựng thông tin chuyển khoản TRƯỚC khi commit: nếu số tiền không hợp lệ thì hủy cả đơn, không để lại tài khoản/lịch mồ côi
         db.flush()
         db.refresh(hd)
-        sepay = cong_sepay.thong_tin_qr(hd.MaHoaDon, hd.TongTien) if Decimal(hd.TongTien) > 0 else None
+        if Decimal(hd.TongTien) > 0:
+            sepay = (cong_sepay.thong_tin_qr(hd.MaHoaDon, hd.TongTien) if cong_sepay.da_cau_hinh_that() else cong_sepay.thong_tin_mo_phong(hd.MaHoaDon, hd.TongTien))
     db.commit()
     db.refresh(hd)
     payment_url = _url_thanh_toan(request, hd, guest=True) if vnpay_chon else ""
