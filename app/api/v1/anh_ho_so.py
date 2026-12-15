@@ -5,6 +5,7 @@
 - Tự đổi ảnh của mình: /auth/upload-avatar gọi luu_anh() ở đây.
 Ảnh nhận dạng theo NỘI DUNG (JPG/PNG/WEBP), 100..400.000 byte (trình duyệt tự thu nhỏ trước khi gửi)."""
 import time
+from typing import Optional
 
 from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -104,18 +105,20 @@ def xoa_anh_bac_si(ma: str, db: Session = Depends(get_db)):
     return _xoa("doctor", ma, db)
 
 
-def _tra_anh(anh, rieng_tu: bool) -> Response:
+def _tra_anh(anh, rieng_tu: bool, co_phien_ban: bool = False) -> Response:
+    # Ảnh công khai có ?v=<mốc thời gian> (đổi mỗi lần tải ảnh mới) → cho trình duyệt/CDN lưu 1 năm, lần sau không hỏi lại.
+    cache = "private, max-age=300" if rieng_tu else ("public, max-age=31536000, s-maxage=31536000, immutable" if co_phien_ban else "public, max-age=3600")
     return Response(content=bytes(anh.DuLieu), media_type=anh.KieuMime,
-                    headers={"Cache-Control": "private, max-age=300" if rieng_tu else "public, max-age=3600", "X-Content-Type-Options": "nosniff",
+                    headers={"Cache-Control": cache, "X-Content-Type-Options": "nosniff",
                              "Content-Disposition": "inline", "Content-Security-Policy": "default-src 'none'; sandbox"})
 
 
 @cong_khai.get("/doctor-photo/{ma_bs}")
-def xem_anh_bac_si(ma_bs: str, db: Session = Depends(get_db)):
+def xem_anh_bac_si(ma_bs: str, v: Optional[int] = None, db: Session = Depends(get_db)):
     anh = db.query(AnhBacSi).join(BacSi, BacSi.MaBacSi == AnhBacSi.MaBacSi).filter(AnhBacSi.MaBacSi == ma_bs, BacSi.TrangThai.is_(True)).first()
     if not anh:
         raise HTTPException(status_code=404, detail="Không có ảnh")
-    return _tra_anh(anh, False)
+    return _tra_anh(anh, False, v is not None)
 
 
 @dang_nhap.get("/photo/{loai}/{ma}")

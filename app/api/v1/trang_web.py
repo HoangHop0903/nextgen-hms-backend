@@ -214,11 +214,12 @@ def trang_web_cong_khai(response: Response, db: Session = Depends(get_db)):
 
 
 @cong_khai.get("/trang-anh/{khoa}")
-def xem_anh(khoa: str, db: Session = Depends(get_db)):
+def xem_anh(khoa: str, v: Optional[int] = None, db: Session = Depends(get_db)):
     _kiem_khoa(khoa)
     anh = db.get(AnhTrangWeb, khoa)
     if not anh:
         raise HTTPException(status_code=404, detail="Không có ảnh")
     return Response(content=bytes(anh.DuLieu), media_type=anh.KieuMime,
-                    headers={"Cache-Control": "public, max-age=3600, s-maxage=3600", "X-Content-Type-Options": "nosniff", "Content-Disposition": "inline",
+                    headers={"Cache-Control": "public, max-age=31536000, s-maxage=31536000, immutable" if v is not None else "public, max-age=3600, s-maxage=3600",
+                             "X-Content-Type-Options": "nosniff", "Content-Disposition": "inline",
                              "Content-Security-Policy": "default-src 'none'; sandbox"})
