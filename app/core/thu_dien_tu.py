@@ -46,7 +46,7 @@ def _cau_hinh():
 def _dau_thu() -> str:
     """Thanh tiêu đề màu của thư: logo (nếu có) và tên trang web, đã thoát ký tự HTML."""
     logo = thuong_hieu.url_logo()
-    img = ('<img src="%s" alt="" height="28" style="height:28px;width:auto;vertical-align:middle;margin-right:10px;border-radius:6px">' % html.escape(logo, quote=True)) if logo else ""
+    img = ('<img src="%s" alt="" height="32" style="height:32px;width:auto;vertical-align:middle;margin-right:10px;border-radius:8px;background:#ffffff;padding:3px">' % html.escape(logo, quote=True)) if logo else ""
     return '<div style="background:#2f5bff;color:#fff;padding:16px 20px;border-radius:12px 12px 0 0;font-size:18px;font-weight:700">%s%s</div>' % (img, html.escape(thuong_hieu.ten()))
 
 

@@ -213,6 +213,17 @@ def trang_web_cong_khai(response: Response, db: Session = Depends(get_db)):
     return _cau_hinh(db)
 
 
+@cong_khai.get("/logo-mac-dinh.png")
+def logo_mac_dinh():
+    """Logo AURACARE đi kèm hệ thống: email dùng khi quản trị chưa tải logo riêng."""
+    du_lieu = thuong_hieu.logo_mac_dinh_bytes()
+    if du_lieu is None:
+        raise HTTPException(status_code=404, detail="Không có logo")
+    return Response(content=du_lieu, media_type="image/png",
+                    headers={"Cache-Control": "public, max-age=86400, s-maxage=86400", "X-Content-Type-Options": "nosniff", "Content-Disposition": "inline",
+                             "Content-Security-Policy": "default-src 'none'; sandbox"})
+
+
 @cong_khai.get("/trang-anh/{khoa}")
 def xem_anh(khoa: str, v: Optional[int] = None, db: Session = Depends(get_db)):
     _kiem_khoa(khoa)

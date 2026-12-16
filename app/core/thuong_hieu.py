@@ -64,21 +64,36 @@ def ten() -> str:
     return ten_tuy_chinh() or MAC_DINH
 
 
-def url_logo() -> Optional[str]:
-    """Địa chỉ công khai của logo (dùng trong email), hoặc None nếu chưa có logo."""
-    v = _doc()["logo_v"]
-    if v is None:
+LOGO_MAC_DINH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets", "logo-mac-dinh.png")
+
+
+def logo_mac_dinh_bytes() -> Optional[bytes]:
+    """Logo AURACARE đi kèm hệ thống (PNG nền trong suốt), dùng khi quản trị chưa tải logo riêng."""
+    try:
+        with open(LOGO_MAC_DINH, "rb") as f:
+            return f.read()
+    except OSError:
+        log.warning("Không đọc được logo mặc định", exc_info=True)
         return None
+
+
+def url_logo() -> Optional[str]:
+    """Địa chỉ công khai của logo (dùng trong email): logo quản trị tải lên, nếu chưa có thì logo mặc định của hệ thống."""
+    v = _doc()["logo_v"]
     goc = os.environ.get("PUBLIC_BASE_URL", "https://nextgen-hms-api.vercel.app").strip().rstrip("/")
+    if v is None:
+        return "%s/api/v1/public/logo-mac-dinh.png" % goc if os.path.exists(LOGO_MAC_DINH) else None
     return "%s/api/v1/public/trang-anh/%s?v=%d" % (goc, KHOA_LOGO, v)
 
 
 def logo_bytes():
-    """(bytes, mime) của logo hoặc None (dùng khi tạo PDF)."""
+    """(bytes, mime) của logo (logo quản trị tải lên, nếu chưa có thì logo mặc định) hoặc None (dùng khi tạo PDF)."""
     try:
         with SessionLocal() as db:
             a = db.get(AnhTrangWeb, KHOA_LOGO)
-            return (bytes(a.DuLieu), a.KieuMime) if a is not None else None
+            if a is not None:
+                return (bytes(a.DuLieu), a.KieuMime)
     except Exception:
         log.warning("Không đọc được logo", exc_info=True)
-        return None
+    mac_dinh = logo_mac_dinh_bytes()
+    return (mac_dinh, "image/png") if mac_dinh else None

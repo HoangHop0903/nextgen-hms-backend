@@ -67,6 +67,9 @@ def tao_pdf(bn, pk: dict, don: list, ten_bac_si: str, mat_khau: str) -> bytes:
     if logo:   # logo lỗi/định dạng lạ thì bỏ qua, chỉ in tên
         try:
             pdf.cell(0, 12, "", fill=True, new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+            pdf.set_fill_color(255, 255, 255)
+            pdf.rect(x0 + 1.5, y0 + 1, 10, 10, style="F")   # nền trắng để logo nhiều màu nổi trên dải xanh
+            pdf.set_fill_color(*XANH)
             pdf.image(io.BytesIO(logo[0]), x=x0 + 2, y=y0 + 1.5, h=9)
             da_logo = True
         except Exception:
