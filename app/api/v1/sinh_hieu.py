@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.api.v1.admin_benh_ly import tinh_diem
 from app.api.v1.doctor_portal import _co_quyen_benh_nhan, get_current_doctor
-from app.core import sinh_hieu_mo_phong as mp
+from app.core import giam_sat, sinh_hieu_mo_phong as mp
 from app.core.database import get_db
 from app.core.gioi_han import GioiHan
 from app.core.tien_ich import bay_gio_vn
@@ -30,9 +30,13 @@ def _tra_ve(db: Session, ma: str) -> dict:
     diem_nen = tinh_diem(nen["mach"], nen["tamThu"], nen["nhietDo"], nen["nhipTho"], nen["spo2"])["tong"]
     nen["batOn"] = mp.do_bat_on(diem_nen)          # người có chỉ số nền xấu => số dao động bất ổn (diễn biến nặng); người ổn định => chỉ nhích vài nhịp
     t = time.time()
-    v = mp.do(ma, nen, t)
+    ca = giam_sat.ca_dang_chay(db, ma)               # ca theo dõi khẩn đang chạy: sinh hiệu xấu dần (core/giam_sat.py)
+    v = mp.do_nguy_kich(ma, nen, t, (bay_gio_vn() - ca.BatDau).total_seconds()) if ca is not None else mp.do(ma, nen, t)
     chung = tinh_diem(v["mach"], v["tamThu"], v["nhietDo"], v["nhipTho"], v["spo2"])
-    return {"moPhong": True, "thoiDiem": bay_gio_vn().isoformat(), "mocUnix": t, "giaTri": v,
+    kich_ban = giam_sat.xu_ly(db, ma, chung, v) if ca is not None else None
+    if kich_ban is not None:
+        db.commit()
+    return {"kichBan": kich_ban, "moPhong": True, "thoiDiem": bay_gio_vn().isoformat(), "mocUnix": t, "giaTri": v,
             "muc": {"mach": mp.muc("mach", v["mach"]), "spo2": mp.muc("spo2", v["spo2"]), "tamThu": mp.muc("tamThu", v["tamThu"]), "nhipTho": mp.muc("nhipTho", v["nhipTho"]), "nhietDo": mp.muc("nhietDo", v["nhietDo"])},
             "mucChung": chung["muc"], "batOn": round(nen["batOn"], 2), "diemChung": chung["tong"], "batThuong": chung["batThuong"]}
 

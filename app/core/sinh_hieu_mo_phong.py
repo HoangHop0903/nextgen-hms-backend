@@ -82,6 +82,28 @@ def do(ma: str, nen: dict, t: float) -> dict:
             "spo2": int(round(min(100.0, _kep(spo2, "spo2")))), "nhietDo": round(_kep(nhiet, "nhietDo"), 1)}
 
 
+GIAY_XAU_DAN = 12.0   # thời gian chỉ số xấu từ mức nền đến mức nguy kịch
+DICH = {"mach": 152.0, "spo2": 84.0, "nhipTho": 30.0, "tamThu": 82.0, "tamTruong": 48.0, "nhietDo": 38.9}
+
+
+def do_nguy_kich(ma: str, nen: dict, t: float, giay: float) -> dict:
+    """Sinh hiệu khi bệnh nhân diễn biến xấu dần: sau `giay` giây kể từ lúc bắt đầu, mượt từ chỉ số nền (có dao động bình thường) đến mức nguy kịch.
+    Hàm thuần của (mã, t, giay); luôn nằm trong khoảng sinh lý."""
+    x = max(0.0, min(1.0, giay / GIAY_XAU_DAN))
+    f = x * x * (3 - 2 * x)
+    v = do(ma, nen, t)
+    n = lambda ten, ck: _nhieu(ma, ten, t, ck)
+    mach = v["mach"] + (DICH["mach"] - v["mach"]) * f + 3.0 * f * n("nk1", 1.7)
+    spo2 = v["spo2"] + (DICH["spo2"] - v["spo2"]) * f + 1.2 * f * n("nk2", 2.3)
+    tho = v["nhipTho"] + (DICH["nhipTho"] - v["nhipTho"]) * f + 1.5 * f * n("nk3", 1.9)
+    tt = v["tamThu"] + (DICH["tamThu"] - v["tamThu"]) * f + 3.0 * f * n("nk4", 2.9)
+    td = v["tamTruong"] + (DICH["tamTruong"] - v["tamTruong"]) * f + 2.0 * f * n("nk5", 3.1)
+    nhiet = v["nhietDo"] + (DICH["nhietDo"] - v["nhietDo"]) * f
+    tt = _kep(tt, "tamThu"); td = min(_kep(td, "tamTruong"), tt - 15)
+    return {"mach": int(round(_kep(mach, "mach"))), "tamThu": int(round(tt)), "tamTruong": int(round(td)), "nhipTho": int(round(_kep(tho, "nhipTho"))),
+            "spo2": int(round(min(100.0, _kep(spo2, "spo2")))), "nhietDo": round(_kep(nhiet, "nhietDo"), 1)}
+
+
 def muc(ten: str, v: float) -> str:
     """Mức từng chỉ số người lớn: 'tot' | 'luu-y' | 'nguy-hiem' (ngưỡng tham khảo, không thay đánh giá của bác sĩ)."""
     b = {"mach": [(50, 59, 101, 120), (0, 49, 121, 999)], "spo2": [(92, 94, 1000, -1), (0, 91, 1000, 1000)], "tamThu": [(90, 99, 140, 159), (0, 89, 160, 999)],

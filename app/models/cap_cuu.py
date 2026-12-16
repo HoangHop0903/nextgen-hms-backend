@@ -71,3 +71,27 @@ class DangKyDay(Base):
     P256dh = Column(String(120), nullable=False)
     Auth = Column(String(40), nullable=False)
     NgayTao = Column(DateTime, nullable=False, server_default=text('now()'))
+
+
+class ViTriBenhNhan(Base):
+    """Bệnh nhân cho phép dùng vị trí điện thoại để gọi cấp cứu khi phát hiện nguy kịch + vị trí gần nhất (45_giam_sat_nguy_kich.sql)."""
+    __tablename__ = 'ViTriBenhNhan'
+    MaBenhNhan = Column(String(10), ForeignKey('BenhNhan.MaBenhNhan', ondelete='CASCADE'), primary_key=True)
+    ChoPhep = Column(Boolean, nullable=False, server_default=text('false'))
+    ViDo = Column(Float)
+    KinhDo = Column(Float)
+    DoChinhXac = Column(REAL)
+    CapNhat = Column(DateTime)
+
+
+class GiamSatNguyKich(Base):
+    """Ca theo dõi khẩn đang chạy cho một bệnh nhân (45_giam_sat_nguy_kich.sql); một dòng mỗi bệnh nhân."""
+    __tablename__ = 'GiamSatNguyKich'
+    MaBenhNhan = Column(String(10), ForeignKey('BenhNhan.MaBenhNhan', ondelete='CASCADE'), primary_key=True)
+    BatDau = Column(DateTime, nullable=False)
+    DaPhatHien = Column(Boolean, nullable=False, server_default=text('false'))
+    ThongSo = Column(String(200))
+    MaYeuCau = Column(String(10), ForeignKey('YeuCauCapCuu.MaYeuCau', ondelete='SET NULL'))
+    TuTao = Column(Boolean, nullable=False, server_default=text('false'))
+    KetThuc = Column(DateTime)
+    MaTaiKhoanBat = Column(String(10))
