@@ -137,7 +137,8 @@ def chi_tiet_bai_viet_cong_khai(slug: str, response: Response, db: Session = Dep
 def ds_chuyen_khoa_cong_khai(response: Response, db: Session = Depends(get_db)):
     response.headers["Cache-Control"] = CACHE_CONG_KHAI
     ds = db.query(ChuyenKhoa).filter(ChuyenKhoa.TrangThai.is_(True)).order_by(ChuyenKhoa.TenChuyenKhoa).all()
-    return {"items": [{"ma": c.MaChuyenKhoa, "ten": c.TenChuyenKhoa, "moTa": c.MoTa} for c in ds]}
+    dem = dict(db.query(BacSi.MaChuyenKhoa, func.count(BacSi.MaBacSi)).filter(BacSi.TrangThai.is_(True)).group_by(BacSi.MaChuyenKhoa).all())
+    return {"items": [{"ma": c.MaChuyenKhoa, "ten": c.TenChuyenKhoa, "moTa": c.MoTa, "soBacSi": int(dem.get(c.MaChuyenKhoa, 0))} for c in ds]}
 
 
 @cong_khai.get("/so-lieu")
@@ -150,13 +151,52 @@ def so_lieu_cong_khai(response: Response, db: Session = Depends(get_db)):
     return {"SoChuyenKhoa": khoa, "SoBacSi": bs}
 
 
+def _bo_dau(v: str) -> str:
+    """Chữ thường, bỏ dấu tiếng Việt: để tìm 'tim mach' ra 'Tim mạch'."""
+    s = unicodedata.normalize("NFD", v or "").replace("đ", "d").replace("Đ", "D")
+    return "".join(c for c in s if unicodedata.category(c) != "Mn").lower().strip()
+
+
+def _the_bac_si(b, c) -> dict:
+    return {"ma": b.MaBacSi, "hoTen": b.HoTen, "hocVi": b.HocVi, "chuyenKhoa": c.TenChuyenKhoa, "maChuyenKhoa": c.MaChuyenKhoa,
+            "kinhNghiemNam": b.KinhNghiemNam, "anh": b.AnhDaiDien}
+
+
+def _bac_si_dang_lam(db: Session):
+    return (db.query(BacSi, ChuyenKhoa).join(ChuyenKhoa, BacSi.MaChuyenKhoa == ChuyenKhoa.MaChuyenKhoa)
+            .filter(BacSi.TrangThai.is_(True), ChuyenKhoa.TrangThai.is_(True)).order_by(BacSi.HoTen))
+
+
 @cong_khai.get("/bac-si")
-def ds_bac_si_cong_khai(response: Response, limit: int = Query(12, ge=1, le=100), db: Session = Depends(get_db)):
+def ds_bac_si_cong_khai(response: Response, limit: int = Query(12, ge=1, le=100), q: Optional[str] = Query(None, max_length=60),
+                        khoa: Optional[str] = Query(None, max_length=10), db: Session = Depends(get_db)):
+    """Chỉ trả thông tin công khai: tên, học vị, chuyên khoa, kinh nghiệm, ảnh. Không trả số điện thoại, email.
+    q: tìm theo tên (không phân biệt dấu); khoa: mã chuyên khoa."""
     response.headers["Cache-Control"] = CACHE_CONG_KHAI
-    """Chỉ trả thông tin công khai: tên, học vị, chuyên khoa, ảnh. Không trả số điện thoại, email."""
-    ds = (db.query(BacSi, ChuyenKhoa).join(ChuyenKhoa, BacSi.MaChuyenKhoa == ChuyenKhoa.MaChuyenKhoa)
-          .filter(BacSi.TrangThai.is_(True), ChuyenKhoa.TrangThai.is_(True)).order_by(BacSi.HoTen).limit(limit).all())
-    return {"items": [{"ma": b.MaBacSi, "hoTen": b.HoTen, "hocVi": b.HocVi, "chuyenKhoa": c.TenChuyenKhoa, "anh": b.AnhDaiDien} for b, c in ds]}
+    truy_van = _bac_si_dang_lam(db)
+    if khoa:
+        truy_van = truy_van.filter(BacSi.MaChuyenKhoa == khoa)
+    ds = truy_van.all()
+    if q and q.strip():
+        k = _bo_dau(q)
+        ds = [(b, c) for b, c in ds if k in _bo_dau(b.HoTen) or k in _bo_dau(c.TenChuyenKhoa)]
+    return {"items": [_the_bac_si(b, c) for b, c in ds[:limit]]}
+
+
+@cong_khai.get("/tim-kiem")
+def tim_kiem_cong_khai(response: Response, q: str = Query(..., min_length=2, max_length=60), db: Session = Depends(get_db)):
+    """Tìm nhanh trên cả trang: bác sĩ, chuyên khoa, bài viết đã đăng (không phân biệt dấu/hoa thường). Mỗi nhóm tối đa 8 kết quả."""
+    response.headers["Cache-Control"] = CACHE_CONG_KHAI
+    k = _bo_dau(q)
+    if len(k) < 2:
+        return {"bacSi": [], "chuyenKhoa": [], "baiViet": []}
+    bs = [(b, c) for b, c in _bac_si_dang_lam(db).all() if k in _bo_dau(b.HoTen) or k in _bo_dau(c.TenChuyenKhoa) or k in _bo_dau(b.ChuyenMon or "")][:8]
+    ck = [c for c in db.query(ChuyenKhoa).filter(ChuyenKhoa.TrangThai.is_(True)).order_by(ChuyenKhoa.TenChuyenKhoa).all()
+          if k in _bo_dau(c.TenChuyenKhoa) or k in _bo_dau(c.MoTa or "")][:8]
+    bv = [b for b in _bai_da_dang(db).order_by(BaiViet.NgayDang.desc()).limit(300).all() if k in _bo_dau(b.TieuDe) or k in _bo_dau(b.TomTat or "")][:8]
+    return {"bacSi": [_the_bac_si(b, c) for b, c in bs],
+            "chuyenKhoa": [{"ma": c.MaChuyenKhoa, "ten": c.TenChuyenKhoa, "moTa": c.MoTa} for c in ck],
+            "baiViet": [_tom_tat_bai(b) for b in bv]}
 
 
 @cong_khai.get("/bac-si/{ma}")

@@ -24,7 +24,7 @@ from app.models.models import AnhTrangWeb, CauHinhTrangWeb
 
 GIOI_HAN = 800_000
 TOI_THIEU = 100
-KHOA_ANH = ("banner", "gioi-thieu-1", "gioi-thieu-2", "logo")
+KHOA_ANH = ("banner", "banner-2", "banner-3", "banner-4", "banner-5", "gioi-thieu-1", "gioi-thieu-2", "logo")
 KHOA_CHU = {"TieuDe": "banner-tieu-de", "PhuDe": "banner-phu-de"}
 # Giao diện trang chủ: khóa lưu "gd-<tên>" trong CauHinhTrangWeb (GiaTri là chuỗi). Màu #rrggbb; phông theo mã; số nguyên trong khoảng.
 TIEN_TO_GD = "gd-"
