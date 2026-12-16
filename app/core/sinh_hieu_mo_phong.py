@@ -82,7 +82,7 @@ def do(ma: str, nen: dict, t: float) -> dict:
             "spo2": int(round(min(100.0, _kep(spo2, "spo2")))), "nhietDo": round(_kep(nhiet, "nhietDo"), 1)}
 
 
-GIAY_XAU_DAN = 12.0   # thời gian chỉ số xấu từ mức nền đến mức nguy kịch
+GIAY_XAU_DAN = 5.0   # thời gian chỉ số xấu từ mức nền đến mức nguy kịch
 DICH = {"mach": 152.0, "spo2": 84.0, "nhipTho": 30.0, "tamThu": 82.0, "tamTruong": 48.0, "nhietDo": 38.9}
 
 

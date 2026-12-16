@@ -25,7 +25,7 @@ from app.models.models import BenhNhan
 log = logging.getLogger(__name__)
 GIAY_HET_HAN = 30 * 60          # ca theo dõi khẩn tự hết hạn
 GIAY_VI_TRI_CU_BN = 15 * 60     # vị trí điện thoại cũ hơn mức này coi như chưa có
-GIAY_TOI_THIEU = 5.0            # chỉ số phải xấu ít nhất ngần này giây mới ghi nhận phát hiện (tránh báo tức thì)
+GIAY_TOI_THIEU = 2.0            # chỉ số phải xấu ít nhất ngần này giây mới ghi nhận phát hiện (tránh báo tức thì)
 GIOI_HAN_NHAC_VI_TRI = GioiHan(toi_da=1, cua_so_giay=90)     # nhắc bệnh nhân mở ứng dụng: tối đa 1 lần / 90 giây / bệnh nhân
 DANG_XU_LY = ("TimBacSi", "DaNhan", "DangDen", "DaDen", "ChuyenVien")
 HUY_DUOC = ("TimBacSi", "DaNhan", "DangDen")   # trạng thái còn hủy được khi kết thúc ca khẩn

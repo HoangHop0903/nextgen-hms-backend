@@ -18,7 +18,7 @@ from app.core.xac_thuc import yeu_cau_vai_tro
 
 bac_si = APIRouter()
 quan_tri = APIRouter()
-GIOI_HAN = GioiHan(toi_da=40, cua_so_giay=60)      # giao diện hỏi 3 giây một lần (~20 lần/phút)
+GIOI_HAN = GioiHan(toi_da=90, cua_so_giay=60)      # giao diện hỏi 3 giây một lần (~20 lần/phút), 1 giây một lần khi có ca theo dõi khẩn (60 lần/phút)
 
 
 def _tra_ve(db: Session, ma: str) -> dict:
