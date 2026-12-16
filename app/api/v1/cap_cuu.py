@@ -31,7 +31,7 @@ from app.core.gioi_han import GioiHan
 from app.core.ho_so import lich_su_kham
 from app.core.tien_ich import bay_gio_vn, tao_ma
 from app.core.xac_thuc import lay_tai_khoan_hien_tai, oauth2_scheme, tai_khoan_tu_token
-from app.models.cap_cuu import DoiCuuHo, LoiMoiCapCuu, YeuCauCapCuu
+from app.models.cap_cuu import DoiCuuHo, GiamSatNguyKich, LoiMoiCapCuu, YeuCauCapCuu
 from app.models.models import BenhNhan, HoSoBenhAn, TaiKhoan
 from app.schemas.schemas import SDT as KieuSDT
 
@@ -211,7 +211,8 @@ def dieu_phoi(db: Session, yc: YeuCauCapCuu) -> None:
 def _trang_thai_cho_benh_nhan(db: Session, yc: YeuCauCapCuu) -> dict:
     bay_gio = bay_gio_vn()
     kq = {"ma": yc.MaYeuCau, "trangThai": yc.TrangThai, "moTa": yc.MoTa, "viTri": {"viDo": yc.ViDo, "kinhDo": yc.KinhDo, "doChinhXac": yc.DoChinhXac},
-          "ngayTao": yc.NgayTao, "giayDaCho": int((bay_gio - yc.BatDauTim).total_seconds()), "tongChoGiay": TONG_CHO_GIAY, "doi": None, "dangMoi": None}
+          "ngayTao": yc.NgayTao, "giayDaCho": int((bay_gio - yc.BatDauTim).total_seconds()), "tongChoGiay": TONG_CHO_GIAY, "doi": None, "dangMoi": None,
+          "tuDong": db.query(GiamSatNguyKich.MaBenhNhan).filter(GiamSatNguyKich.MaYeuCau == yc.MaYeuCau, GiamSatNguyKich.TuTao.is_(True)).first() is not None}   # yêu cầu do hệ thống tự phát hiện tạo (giao diện hiện nút "Tôi không sao")
     if yc.TrangThai == "TimBacSi":
         ds = db.query(LoiMoiCapCuu).filter(LoiMoiCapCuu.MaYeuCau == yc.MaYeuCau, LoiMoiCapCuu.MaDoi.isnot(None)).all()
         mo = [lm for lm in ds if lm.TrangThai == "ChoPhanHoi" and lm.HetHan > bay_gio]

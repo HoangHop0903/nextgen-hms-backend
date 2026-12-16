@@ -10,10 +10,13 @@ import datetime
 import logging
 from typing import Optional
 
+import jwt
+
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core import thong_bao_day
+from app.core.config import settings
 from app.core.gioi_han import GioiHan
 from app.core.tien_ich import bay_gio_vn, tao_ma
 from app.models.cap_cuu import DoiCuuHo, GiamSatNguyKich, LoiMoiCapCuu, ViTriBenhNhan, YeuCauCapCuu
@@ -46,10 +49,32 @@ def _vi_tri_con_moi(db: Session, ma: str) -> Optional[ViTriBenhNhan]:
     return vt if (bay_gio_vn() - vt.CapNhat).total_seconds() <= GIAY_VI_TRI_CU_BN else None
 
 
-def _bao_benh_nhan(db: Session, ma: str, tieu_de: str, noi_dung: str, nhom: str) -> None:
+GIAY_HAN_TOKEN = 30 * 60        # nút "Tôi không sao" trên thông báo dùng được trong ngần này thời gian
+
+
+def tao_token_huy(ma_yc: str, ma_bn: str) -> str:
+    """Mã ký số cho nút "Tôi không sao" trên thông báo đẩy (thông báo không có phiên đăng nhập). Chỉ hủy được ĐÚNG yêu cầu này của đúng bệnh nhân này, hết hạn sau
+    GIAY_HAN_TOKEN giây. Khóa ký tách khỏi khóa đăng nhập nên không dùng làm token đăng nhập được."""
+    return jwt.encode({"yc": ma_yc, "bn": ma_bn, "m": "khong-sao", "exp": datetime.datetime.utcnow() + datetime.timedelta(seconds=GIAY_HAN_TOKEN)},
+                      settings.SECRET_KEY + ":khong-sao", algorithm="HS256")
+
+
+def doc_token_huy(token: str) -> Optional[tuple]:
+    """(mã yêu cầu, mã bệnh nhân) nếu mã hợp lệ và chưa hết hạn, ngược lại None."""
+    try:
+        d = jwt.decode(token, settings.SECRET_KEY + ":khong-sao", algorithms=["HS256"], options={"require": ["exp", "yc", "bn"]})
+        return (d["yc"], d["bn"]) if d.get("m") == "khong-sao" and isinstance(d["yc"], str) and isinstance(d["bn"], str) else None
+    except jwt.PyJWTError:
+        return None
+
+
+def _bao_benh_nhan(db: Session, ma: str, tieu_de: str, noi_dung: str, nhom: str, them: Optional[dict] = None) -> None:
     tk = db.query(BenhNhan.MaTaiKhoan).filter(BenhNhan.MaBenhNhan == ma).scalar()
     if tk:
-        thong_bao_day.xep_hang(db, tk, {"t": tieu_de, "n": noi_dung, "u": "/benh-nhan/cap-cuu.html", "g": nhom, "r": True})
+        nd = {"t": tieu_de, "n": noi_dung, "u": "/benh-nhan/cap-cuu.html", "g": nhom, "r": True}
+        if them:
+            nd.update(them)
+        thong_bao_day.xep_hang(db, tk, nd)
 
 
 def tao_ca(db: Session, ma: str, row: GiamSatNguyKich) -> str:
@@ -78,7 +103,8 @@ def tao_ca(db: Session, ma: str, row: GiamSatNguyKich) -> str:
         return "da_co"
     dieu_phoi(db, yc)
     row.MaYeuCau, row.TuTao = yc.MaYeuCau, True
-    _bao_benh_nhan(db, ma, "Phát hiện chỉ số nguy kịch", "Hệ thống phát hiện chỉ số sức khỏe của bạn nguy kịch và đã gọi đội cứu hộ đến vị trí của bạn. Mở ứng dụng để theo dõi.", "bn-nk-" + yc.MaYeuCau)   # không đưa số đo vào thông báo (hiện trên màn hình khóa)
+    _bao_benh_nhan(db, ma, "Cảnh báo sinh hiệu bất thường", "Hệ thống phát hiện chỉ số sinh hiệu của bạn có bất thường và đã gọi đội cứu hộ gần nhất đến vị trí của bạn.",
+                   "bn-nk-" + yc.MaYeuCau, {"a": "khong-sao", "k": tao_token_huy(yc.MaYeuCau, ma)})   # không đưa số đo vào thông báo (hiện trên màn hình khóa); "k" = mã cho nút Tôi không sao
     log.warning("GIAM_SAT tao yeu cau %s cho %s", yc.MaYeuCau, ma)
     return "da_tao"
 
@@ -116,7 +142,17 @@ def xu_ly(db: Session, ma: str, chung: dict, v: dict) -> Optional[dict]:
             "thieuViTri": bool(row.DaPhatHien and row.MaYeuCau is None), "caCapCuu": _tom_tat_ca(db, row.MaYeuCau), "ketQuaTao": ket_qua}
 
 
-def ket_thuc(db: Session, ma: str) -> bool:
+def _huy_yeu_cau(db: Session, yc: YeuCauCapCuu, ly_do: str) -> None:
+    """Hủy một yêu cầu do hệ thống tạo: đóng lời mời đang chờ và báo đội đã nhận/đang đến để khỏi chạy xe vô ích. Gọi khi ĐÃ khóa dòng yêu cầu."""
+    doi = db.get(DoiCuuHo, yc.MaDoi) if yc.MaDoi else None
+    yc.TrangThai, yc.NgayKetThuc, yc.KetQua = "Huy", bay_gio_vn(), ly_do
+    for lm in db.query(LoiMoiCapCuu).filter(LoiMoiCapCuu.MaYeuCau == yc.MaYeuCau, LoiMoiCapCuu.TrangThai == "ChoPhanHoi").all():
+        lm.TrangThai = "Huy"
+    if doi is not None:
+        thong_bao_day.xep_hang(db, doi.MaTaiKhoan, {"t": "Ca cứu hộ đã được hủy", "n": "Ca vừa nhận đã được hủy (%s). Bạn không cần đến nữa." % ly_do.lower(), "u": "/cuu-ho/tong-quan.html", "g": "sos-" + yc.MaYeuCau, "r": False})
+
+
+def ket_thuc(db: Session, ma: str, ly_do: str = "Kết thúc theo dõi khẩn") -> bool:
     """Kết thúc ca theo dõi khẩn; hủy yêu cầu cấp cứu do chính hệ thống tạo (nếu còn đang xử lý). Trả True nếu có ca đang chạy. Người gọi tự commit."""
     row = db.query(GiamSatNguyKich).filter(GiamSatNguyKich.MaBenhNhan == ma).with_for_update().first()
     if row is None or row.KetThuc is not None:
@@ -126,11 +162,27 @@ def ket_thuc(db: Session, ma: str) -> bool:
     if row.MaYeuCau and row.TuTao:
         yc = db.query(YeuCauCapCuu).filter(YeuCauCapCuu.MaYeuCau == row.MaYeuCau).with_for_update().first()
         if yc is not None and yc.TrangThai in HUY_DUOC:       # đội đã đến nơi hoặc đang chuyển viện (ca đã thật sự diễn ra): không tự hủy
-            doi = db.get(DoiCuuHo, yc.MaDoi) if yc.MaDoi else None
-            yc.TrangThai, yc.NgayKetThuc, yc.KetQua = "Huy", bay_gio, "Kết thúc theo dõi khẩn"
-            for lm in db.query(LoiMoiCapCuu).filter(LoiMoiCapCuu.MaYeuCau == yc.MaYeuCau, LoiMoiCapCuu.TrangThai == "ChoPhanHoi").all():
-                lm.TrangThai = "Huy"
-            if doi is not None:                                # đội đã nhận hoặc đang đến: báo ca đã hủy để khỏi chạy xe vô ích
-                thong_bao_day.xep_hang(db, doi.MaTaiKhoan, {"t": "Ca cứu hộ đã được hủy", "n": "Ca vừa nhận đã kết thúc theo dõi khẩn. Bạn không cần đến nữa.", "u": "/cuu-ho/tong-quan.html", "g": "sos-" + yc.MaYeuCau, "r": False})
-    log.warning("GIAM_SAT ket thuc %s", ma)
+            _huy_yeu_cau(db, yc, ly_do)
+    log.warning("GIAM_SAT ket thuc %s (%s)", ma, ly_do)
     return True
+
+
+def bao_khong_sao(db: Session, ma_bn: str, ma_yc: Optional[str] = None) -> str:
+    """Bệnh nhân báo "Tôi không sao" (nhầm lẫn từ thiết bị thông minh): kết thúc ca khẩn và hủy yêu cầu cấp cứu do hệ thống tạo.
+    ma_yc: nếu có (từ nút trên thông báo) thì phải đúng yêu cầu do hệ thống tạo của bệnh nhân này. Trả 'da_huy' | 'khong_co' | 'da_den' (đội đã đến nơi/chuyển viện: không hủy được).
+    Người gọi tự commit."""
+    row = db.query(GiamSatNguyKich).filter(GiamSatNguyKich.MaBenhNhan == ma_bn).with_for_update().first()
+    if row is None or not row.TuTao or not row.MaYeuCau or (ma_yc is not None and row.MaYeuCau != ma_yc):
+        return "khong_co"
+    yc = db.query(YeuCauCapCuu).filter(YeuCauCapCuu.MaYeuCau == row.MaYeuCau).with_for_update().first()
+    if yc is None:
+        return "khong_co"
+    if yc.TrangThai == "Huy":
+        return "da_huy"                                  # bấm lặp lại: coi như đã xong
+    if yc.TrangThai not in HUY_DUOC:
+        return "da_den" if yc.TrangThai in DANG_XU_LY else "khong_co"
+    if row.KetThuc is None:
+        ket_thuc(db, ma_bn, "Bệnh nhân báo không sao")
+    else:                                                # ca khẩn đã kết thúc từ trước nhưng yêu cầu còn: vẫn hủy
+        _huy_yeu_cau(db, yc, "Bệnh nhân báo không sao")
+    return "da_huy"

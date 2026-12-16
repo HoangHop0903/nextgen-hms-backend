@@ -3,8 +3,8 @@
   quan_tri  (/admin/patient/{ma}/vitals/scenario): admin khởi chạy / kết thúc ca theo dõi khẩn cho bệnh nhân ĐÃ bật"""
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, ConfigDict
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
 from app.api.v1 import sinh_hieu
@@ -12,7 +12,7 @@ from app.api.v1.cap_cuu import ViTri
 from app.api.v1.patient_portal import get_current_patient
 from app.core import giam_sat
 from app.core.database import get_db
-from app.core.gioi_han import GioiHan
+from app.core.gioi_han import GioiHan, lay_ip
 from app.core.tien_ich import bay_gio_vn
 from app.core.xac_thuc import yeu_cau_vai_tro
 from app.models.cap_cuu import GiamSatNguyKich, ViTriBenhNhan, YeuCauCapCuu
@@ -29,6 +29,24 @@ GIOI_HAN_BAT = GioiHan(toi_da=20, cua_so_giay=10 * 60)       # theo tài khoản
 class DongYReq(BaseModel):
     model_config = ConfigDict(extra="forbid")
     DongY: bool
+
+
+class TokenReq(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    Token: str = Field(min_length=20, max_length=600)
+
+
+GIOI_HAN_TOKEN = GioiHan(toi_da=20, cua_so_giay=60)        # theo địa chỉ máy gọi (nút trên thông báo không có đăng nhập)
+
+
+def _ket_qua_khong_sao(kq: str, db: Session) -> dict:
+    if kq == "da_huy":
+        db.commit()
+        return {"daHuy": True}
+    db.rollback()
+    if kq == "da_den":
+        raise HTTPException(status_code=409, detail="Đội cứu hộ đã đến nơi hoặc đang đưa bạn đến bệnh viện nên không hủy được. Hãy nói với đội cứu hộ.")
+    raise HTTPException(status_code=404, detail="Không có ca cấp cứu tự động nào cần hủy")
 
 
 # ============================================================ Bệnh nhân
@@ -66,6 +84,24 @@ def gui_vi_tri(req: ViTri, patient: BenhNhan = Depends(get_current_patient), db:
         sinh_hieu._tra_ve(db, patient.MaBenhNhan)        # điện thoại gửi vị trí ~20 giây/lần cũng chấm điểm: phát hiện không phụ thuộc có ai đang mở trang sinh hiệu; đã phát hiện mà chờ vị trí thì tạo yêu cầu ngay (tự commit)
     db.commit()
     return {"ok": True}
+
+
+@benh_nhan.post("/ok")
+def toi_khong_sao(patient: BenhNhan = Depends(get_current_patient), db: Session = Depends(get_db)):
+    """Nút "Tôi không sao" trong ứng dụng (đã đăng nhập): hủy ca cấp cứu do hệ thống tự tạo cho chính mình."""
+    GIOI_HAN_DONG_Y.chan_neu_vuot(patient.MaBenhNhan); GIOI_HAN_DONG_Y.ghi(patient.MaBenhNhan)
+    return _ket_qua_khong_sao(giam_sat.bao_khong_sao(db, patient.MaBenhNhan), db)
+
+
+@benh_nhan.post("/ok-by-token")
+def toi_khong_sao_theo_ma(req: TokenReq, request: Request, db: Session = Depends(get_db)):
+    """Nút "Tôi không sao" ngay trên thông báo đẩy (không có phiên đăng nhập): mã ký số trong thông báo là bằng chứng; chỉ hủy đúng yêu cầu ghi trong mã."""
+    ip = lay_ip(request)                                 # chỉ tin X-Forwarded-For khi bật TRUST_PROXY, lấy phần tử cuối (client tự gửi phần đầu nên giả được)
+    GIOI_HAN_TOKEN.chan_neu_vuot(ip); GIOI_HAN_TOKEN.ghi(ip)
+    d = giam_sat.doc_token_huy(req.Token)
+    if d is None:
+        raise HTTPException(status_code=401, detail="Mã xác nhận không hợp lệ hoặc đã hết hạn")
+    return _ket_qua_khong_sao(giam_sat.bao_khong_sao(db, d[1], d[0]), db)
 
 
 # ============================================================ Admin
