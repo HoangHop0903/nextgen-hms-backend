@@ -10,6 +10,7 @@ from collections import defaultdict
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Query, Response
+from pydantic import BaseModel, ConfigDict
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
@@ -85,8 +86,18 @@ LEFT JOIN "KhamLamSang" kl ON kl."MaPhieuTiepNhan" = pt."MaPhieuTiepNhan"
 WHERE pk."MaICD" IS NOT NULL AND pk."NgayKham" >= :tu AND pk."NgayKham" < :den""")
 
 
+KHOA_MINH_HOA = "thong-ke-minh-hoa"   # CauHinhTrangWeb: '1' = quản trị xác nhận toàn bộ dữ liệu khám hiện tại là dữ liệu mẫu của bản trình diễn
+
+
+def co_minh_hoa(db: Session) -> bool:
+    r = db.execute(text('SELECT "GiaTri" FROM "CauHinhTrangWeb" WHERE "Khoa" = :k'), {"k": KHOA_MINH_HOA}).first()
+    return bool(r and r[0] == "1")
+
+
 def ty_le_mau(db: Session, tu: datetime.date, den: datetime.date) -> float:
     """Tỷ lệ (0..1) phiếu khám trong kỳ thuộc bộ dữ liệu MẪU của bản trình diễn (khám lâm sàng ghi 'Dữ liệu mẫu'). Dùng để báo trung thực khi số liệu chưa phải ca thật."""
+    if co_minh_hoa(db):
+        return 1.0
     r = db.execute(_SQL_TY_LE_MAU, {"tu": datetime.datetime.combine(tu, datetime.time.min), "den": datetime.datetime.combine(den, datetime.time.min)}).one()
     return round(r.mau / r.tong, 3) if r.tong else 0.0
 
@@ -217,6 +228,26 @@ def van_hanh(response: Response, soTuan: int = Query(4), db: Session = Depends(g
             "gioCaoDiem": [{"gio": r.gio, "soLich": r.so} for r in gio], "tongLich": tt.tong, "soHuy": tt.huy, "tyLeHuy": round(tt.huy * 100.0 / tt.tong, 1) if tt.tong else None,
             "chuyenKhoaDongNhat": [{"ten": r.ten, "soLich": r.so} for r in khoa],
             "benhNhanKham": qlai.bn, "benhNhanQuayLai": qlai.lai}
+
+
+class CoMinhHoaReq(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    minhHoa: bool
+
+
+@quan_tri.get("/demo-flag")
+def doc_co_minh_hoa(response: Response, db: Session = Depends(get_db)):
+    response.headers["Cache-Control"] = "no-store"
+    return {"minhHoa": co_minh_hoa(db)}
+
+
+@quan_tri.put("/demo-flag")
+def dat_co_minh_hoa(req: CoMinhHoaReq, db: Session = Depends(get_db)):
+    """Quản trị xác nhận dữ liệu khám hiện tại là dữ liệu mẫu: bản tin công khai sẽ ghi rõ 'số liệu minh họa'. Tắt khi bệnh viện chạy bằng số liệu thật."""
+    db.execute(text('INSERT INTO "CauHinhTrangWeb" ("Khoa","GiaTri","NgayCapNhat") VALUES (:k,:v,:n) ON CONFLICT ("Khoa") DO UPDATE SET "GiaTri"=:v, "NgayCapNhat"=:n'),
+               {"k": KHOA_MINH_HOA, "v": "1" if req.minhHoa else "0", "n": bay_gio_vn()})
+    db.commit()
+    return {"minhHoa": req.minhHoa}
 
 
 # ------------------------------------------------------------------ công khai
