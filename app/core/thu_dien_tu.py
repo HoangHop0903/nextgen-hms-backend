@@ -165,15 +165,14 @@ def gui_phieu(db: Session, ma_dat_lich: str, loai: str) -> bool:
 
 # ================= Khung thư chung (thư chào mừng, thư giới thiệu) =================
 def _web() -> str:
-    """Địa chỉ trang web giao diện (để gắn nút/liên kết trong thư). Ưu tiên FRONTEND_URL, sau đó origin https đầu tiên của CORS_ORIGINS."""
-    f = os.environ.get("FRONTEND_URL", "").strip().rstrip("/")
-    if f.startswith("https://"):
-        return f
+    """Địa chỉ trang web giao diện (để gắn nút/liên kết trong thư). Ưu tiên origin https đầu tiên của CORS_ORIGINS (địa chỉ web đang chạy, chủ đã cập nhật khi đổi tên miền),
+    sau đó FRONTEND_URL (có thể còn là địa chỉ cũ)."""
     for o in (os.environ.get("CORS_ORIGINS") or "").split(","):
         o = o.strip().rstrip("/")
         if o.startswith("https://"):
             return o
-    return ""
+    f = os.environ.get("FRONTEND_URL", "").strip().rstrip("/")
+    return f if f.startswith("https://") else ""
 
 
 def _chan_lien_he() -> str:
