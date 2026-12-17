@@ -21,6 +21,8 @@ from .cap_cuu import benh_nhan as cap_cuu_benh_nhan_router, doi as cap_cuu_doi_r
 from .thong_bao_day import router as thong_bao_day_router
 from .sinh_hieu import bac_si as sinh_hieu_bac_si_router, quan_tri as sinh_hieu_quan_tri_router
 from .giam_sat import benh_nhan as giam_sat_benh_nhan_router, quan_tri as giam_sat_quan_tri_router
+from .thong_ke_benh import quan_tri as thong_ke_benh_quan_tri_router, cong_khai as thong_ke_benh_cong_khai_router
+from .nhac_hen import quan_tri as nhac_hen_quan_tri_router
 from app.core.xac_thuc import yeu_cau_vai_tro
 
 api_router = APIRouter()
@@ -47,6 +49,9 @@ api_router.include_router(sinh_hieu_bac_si_router, prefix="/doctor", tags=["Doct
 api_router.include_router(sinh_hieu_quan_tri_router, prefix="/admin", tags=["Admin Vitals"])
 api_router.include_router(giam_sat_benh_nhan_router, prefix="/patient/auto-emergency", tags=["Patient Auto Emergency"])
 api_router.include_router(giam_sat_quan_tri_router, prefix="/admin", tags=["Admin Auto Emergency"])
+api_router.include_router(thong_ke_benh_quan_tri_router, prefix="/admin/analytics", tags=["Admin Analytics"], dependencies=[Depends(yeu_cau_vai_tro("ADMIN"))])
+api_router.include_router(thong_ke_benh_cong_khai_router, prefix="/public", tags=["Public"])
+api_router.include_router(nhac_hen_quan_tri_router, prefix="/admin/reminders", tags=["Admin Reminders"], dependencies=[Depends(yeu_cau_vai_tro("ADMIN"))])
 api_router.include_router(thong_bao_day_router, prefix="/push", tags=["Push"])
 api_router.include_router(cap_cuu_doi_router, prefix="/rescue", tags=["Rescue Team"])
 api_router.include_router(cap_cuu_quan_tri_router, prefix="/admin/rescue", tags=["Admin Rescue"], dependencies=[Depends(yeu_cau_vai_tro("ADMIN"))])

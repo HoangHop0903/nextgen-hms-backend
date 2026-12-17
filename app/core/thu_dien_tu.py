@@ -244,6 +244,47 @@ def gui_chao_mung(den: str) -> bool:
         return False
 
 
+# ================= Thư nhắc hẹn =================
+def dung_thu_nhac_tai_kham(den: str, ngay: datetime.date) -> EmailMessage:
+    """Nhắc lịch tái khám theo ngày hẹn bác sĩ đã ghi. KHÔNG nêu tên bệnh, chuyên khoa hay bác sĩ (hộp thư có thể bị người khác đọc)."""
+    ngay_vn = "%02d/%02d/%d" % (ngay.day, ngay.month, ngay.year)
+    tieu = "Nhắc lịch tái khám - NextGen HMS"
+    mo = "Bác sĩ đã hẹn bạn tái khám vào ngày %s. Tái khám đúng hẹn giúp bác sĩ theo dõi tiến triển và điều chỉnh điều trị kịp thời." % ngay_vn
+    them = "Bạn có thể đặt lịch ngay trên website, chọn khung giờ thuận tiện. Nếu đã đặt lịch hoặc đã đến khám, vui lòng bỏ qua thư này."
+    chan = "Đây là thư nhắc dịch vụ gửi cho người đã khám tại bệnh viện, không phải thư quảng cáo."
+    van_ban = "\n".join(["Xin chào quý khách,", "", mo, "", them, "", chan, "Khi nguy kịch hãy gọi 115. Thư không chứa thông tin bệnh án."])
+    ban_html = _khung("Nhắc lịch tái khám", [html.escape("Xin chào quý khách,"), html.escape(mo), html.escape(them)],
+                      nut=("Đặt lịch tái khám", "/benh-nhan/dat-lich.html"), banner=False, chan_html=html.escape(chan))
+    van_ban, ban_html = _ten_van_ban(van_ban), _ten_html(ban_html)
+    m = EmailMessage()
+    m["Subject"], m["To"] = _ten_van_ban(tieu), den
+    m.set_content(van_ban)
+    m.add_alternative(ban_html, subtype="html")
+    return m
+
+
+def dung_thu_nhac_dinh_ky(den: str, lien_ket_huy: str, thu_thu: bool = False) -> EmailMessage:
+    """Gợi ý khám sức khỏe định kỳ (thư quảng cáo: chỉ gửi người đồng ý nhận; có liên kết hủy và List-Unsubscribe). Không nêu bệnh hay chuyên khoa."""
+    tieu = "[QC] " + ("[Thử] " if thu_thu else "") + "Đã đến lúc khám sức khỏe định kỳ"
+    mo = "Đã lâu bạn chưa quay lại bệnh viện. Khám sức khỏe định kỳ giúp phát hiện sớm các vấn đề thầm lặng và yên tâm hơn về sức khỏe của bạn và gia đình."
+    them = "Bạn có thể chọn chuyên khoa, bác sĩ và khung giờ phù hợp ngay trên website chỉ trong vài bước."
+    chan = ("Đây là thư quảng cáo của NextGen HMS gửi tới bạn vì bạn đã đồng ý nhận thông tin ưu đãi. "
+            "Nếu không muốn nhận nữa, bạn có thể hủy bất cứ lúc nào: ")
+    van_ban = "\n".join(["Xin chào quý khách,", "", mo, "", them, "", chan + lien_ket_huy])
+    ban_html = _khung("Đã đến lúc khám sức khỏe định kỳ", [html.escape("Xin chào quý khách,"), html.escape(mo), html.escape(them)],
+                      nut=("Đặt lịch khám", "/benh-nhan/dat-lich.html"), banner=True,
+                      chan_html=html.escape(chan) + ' <a href="%s" style="color:#2f5bff">Hủy nhận thư quảng cáo</a>' % html.escape(lien_ket_huy, quote=True))
+    van_ban, ban_html = _ten_van_ban(van_ban), _ten_html(ban_html)
+    m = EmailMessage()
+    m["Subject"], m["To"] = _ten_van_ban(tieu), den
+    m["List-Unsubscribe"] = "<%s>" % lien_ket_huy
+    m["List-Unsubscribe-Post"] = "List-Unsubscribe=One-Click"
+    m["Precedence"] = "bulk"
+    m.set_content(van_ban)
+    m.add_alternative(ban_html, subtype="html")
+    return m
+
+
 # ================= Thư quảng cáo =================
 def dung_thu_quang_cao(den: str, tieu_de: str, noi_dung: str, ten_nguoi_nhan: str, lien_ket_huy: str, thu_thu: bool = False) -> EmailMessage:
     """Thư quảng cáo theo quy định chống thư rác: tiêu đề bắt đầu bằng [QC], nêu rõ người gửi, lý do nhận thư và cách hủy nhận (liên kết trong thân thư và tiêu đề List-Unsubscribe một chạm).

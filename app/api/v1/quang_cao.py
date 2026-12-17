@@ -162,8 +162,11 @@ def _lay(db: Session, ma: str) -> ChienDichQuangCao:
 
 
 def _da_gui_hom_nay(db: Session) -> int:
+    """Số thư đã gửi (và đang gửi) hôm nay: thư quảng cáo + thư nhắc hẹn. Cùng một hạn mức Gmail nên tính chung."""
     dau = bay_gio_vn().replace(hour=0, minute=0, second=0, microsecond=0)
-    return db.query(func.count()).select_from(NhatKyQuangCao).filter(NhatKyQuangCao.TrangThai == "DaGui", NhatKyQuangCao.NgayGui >= dau).scalar() or 0
+    qc = db.query(func.count()).select_from(NhatKyQuangCao).filter(NhatKyQuangCao.TrangThai == "DaGui", NhatKyQuangCao.NgayGui >= dau).scalar() or 0
+    nh = db.execute(text('SELECT count(*) FROM "NhatKyNhacHen" WHERE "TrangThai" IN (\'DaGui\',\'DangGui\') AND "NgayGui" >= :d'), {"d": dau}).scalar() or 0
+    return qc + nh
 
 
 @quan_tri.get("/audience")
