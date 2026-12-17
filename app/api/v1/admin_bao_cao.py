@@ -7,14 +7,17 @@ QUY ƯỚC SỐ TIỀN (ghi rõ để báo cáo không bị hiểu sai):
 - Lượt khám tính theo NGÀY KHÁM của lịch phòng, không theo ngày đặt."""
 import csv
 import datetime
+import math
 import io
-from typing import Optional
+from typing import List, Optional, Union
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt, StrictStr
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
 from app.api.v1.staff_portal import _co, _da_hoan_tien, _loc_can_hoan_tien, _mau_tim, _phan_trang
+from app.core import xuat_excel
 from app.core.database import get_db
 from app.core.tien_ich import bay_gio_vn
 from app.models.models import (BacSi, BangGiaKham, BenhNhan, ChiTietChiDinhCLS, ChuyenKhoa, DatLichKham, HoaDon, LichLamViec, LichPhongKham, PhieuChiDinhCLS)
@@ -66,6 +69,27 @@ def _tra_csv(ten_tep: str, tieu_de: list, dong: list) -> Response:
     noi_dung = "﻿" + buf.getvalue()  # BOM để Excel mở đúng tiếng Việt
     return Response(content=noi_dung.encode("utf-8"), media_type="text/csv; charset=utf-8",
                     headers={"Content-Disposition": 'attachment; filename="%s"' % ten_tep, "Cache-Control": "no-store"})
+
+
+MIME_XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+def _tra_xlsx(ten_tep: str, sheets: list) -> Response:
+    if sum(len(x["dong"]) for x in sheets) > TOI_DA_DONG_CSV:
+        raise HTTPException(status_code=422, detail="Quá %d dòng, hãy thu hẹp khoảng ngày" % TOI_DA_DONG_CSV)
+    return Response(content=xuat_excel.dung_xlsx(sheets), media_type=MIME_XLSX,
+                    headers={"Content-Disposition": 'attachment; filename="%s"' % ten_tep, "Cache-Control": "no-store"})
+
+
+def _tra_bang(dinh_dang: str, ten_goc: str, tieu_de: list, dong: list, ten_trang: str) -> Response:
+    """csv hoặc xlsx cùng một bảng dữ liệu."""
+    if dinh_dang == "xlsx":
+        return _tra_xlsx(ten_goc + ".xlsx", [{"ten": ten_trang, "tieuDe": tieu_de, "dong": [[_an_toan_csv_xlsx(x) for x in r] for r in dong]}])
+    return _tra_csv(ten_goc + ".csv", tieu_de, dong)
+
+
+def _an_toan_csv_xlsx(v):
+    return v if v is None or isinstance(v, (int, float, bool)) else str(v)
 
 
 def _hoa_don_goc(db: Session, *cot):
@@ -190,25 +214,25 @@ def bao_cao_hoa_don(response: Response, tuNgay: Optional[datetime.date] = None, 
                     theoNgay: str = Query(default="lap", pattern="^(lap|thanhToan)$"), trangThai: Optional[str] = Query(default=None, max_length=20),
                     loaiHoaDon: Optional[str] = Query(default=None, pattern="^(Khám|Thuốc)$"), q: Optional[str] = Query(default=None, max_length=100),
                     maChuyenKhoa: Optional[str] = Query(default=None, max_length=10), maBacSi: Optional[str] = Query(default=None, max_length=10),
-                    dinhDang: str = Query(default="json", pattern="^(json|csv)$"), trang: int = Query(default=1, ge=1),
+                    dinhDang: str = Query(default="json", pattern="^(json|csv|xlsx)$"), trang: int = Query(default=1, ge=1),
                     soDong: int = Query(default=100, ge=1, le=500), db: Session = Depends(get_db)):
     """Danh sách hóa đơn trong khoảng ngày (theoNgay=lap: ngày lập; thanhToan: ngày thanh toán). dinhDang=csv tải toàn bộ kết quả lọc (bỏ phân trang)."""
     tu, den = _khoang_ngay(tuNgay, denNgay)
     query = _truy_van_hoa_don(db, tu, den, theoNgay, trangThai, loaiHoaDon, q, maChuyenKhoa, maBacSi)
-    if dinhDang == "csv":
+    if dinhDang in ("csv", "xlsx"):
         dong = _dong_hoa_don(db, query.order_by(HoaDon.NgayLap, HoaDon.MaHoaDon).limit(TOI_DA_DONG_CSV + 1).all())
-        return _tra_csv("hoa-don_%s_%s.csv" % (tu, den),
+        return _tra_bang(dinhDang, "hoa-don_%s_%s" % (tu, den),
                         ["Mã hóa đơn", "Mã lịch", "Bệnh nhân", "Bác sĩ", "Chuyên khoa", "Loại", "Số tiền", "Trạng thái", "Ngày lập", "Ngày thanh toán",
                          "Hình thức", "Trạng thái lịch", "Cần hoàn tiền", "Đã ghi hoàn tiền"],
                         [[d["MaHoaDon"], d["MaDatLich"], d["TenBenhNhan"], d["TenBacSi"], d["ChuyenKhoa"], d["LoaiHoaDon"], d["TongTien"], d["TrangThai"],
                           d["NgayLap"], d["NgayThanhToan"] or "", d["PhuongThucThanhToan"] or "", d["TrangThaiLich"],
-                          "Có" if d["CanHoanTien"] else "Không", "Có" if d["DaHoanTien"] else "Không"] for d in dong])
+                          "Có" if d["CanHoanTien"] else "Không", "Có" if d["DaHoanTien"] else "Không"] for d in dong], "Hóa đơn")
     rows = _phan_trang(query.order_by(HoaDon.NgayLap.desc(), HoaDon.MaHoaDon), trang, soDong, response).all()
     return _dong_hoa_don(db, rows)
 
 
 @router.get("/refunds-needed")
-def bao_cao_can_hoan_tien(response: Response, dinhDang: str = Query(default="json", pattern="^(json|csv)$"), trang: int = Query(default=1, ge=1),
+def bao_cao_can_hoan_tien(response: Response, dinhDang: str = Query(default="json", pattern="^(json|csv|xlsx)$"), trang: int = Query(default=1, ge=1),
                           soDong: int = Query(default=100, ge=1, le=500), db: Session = Depends(get_db)):
     """Hóa đơn đã thu tiền nhưng lượt đã hủy (hoặc VNPay thu trùng) và CHƯA ghi nhận hoàn tiền. Chỉ đọc; ghi nhận hoàn tiền là việc của nhân viên."""
     query = (_hoa_don_goc(db, HoaDon, DatLichKham, BenhNhan.HoTen, BacSi.HoTen, ChuyenKhoa.TenChuyenKhoa)
@@ -216,11 +240,43 @@ def bao_cao_can_hoan_tien(response: Response, dinhDang: str = Query(default="jso
              .join(BacSi, BacSi.MaBacSi == LichLamViec.MaBacSi)
              .join(ChuyenKhoa, ChuyenKhoa.MaChuyenKhoa == BangGiaKham.MaChuyenKhoa)
              .filter(_loc_can_hoan_tien()))
-    if dinhDang == "csv":
+    if dinhDang in ("csv", "xlsx"):
         dong = _dong_hoa_don(db, query.order_by(HoaDon.NgayThanhToan, HoaDon.MaHoaDon).limit(TOI_DA_DONG_CSV + 1).all())
-        return _tra_csv("can-hoan-tien_%s.csv" % bay_gio_vn().date(),
+        return _tra_bang(dinhDang, "can-hoan-tien_%s" % bay_gio_vn().date(),
                         ["Mã hóa đơn", "Mã lịch", "Bệnh nhân", "Chuyên khoa", "Loại", "Số tiền", "Ngày thanh toán", "Hình thức", "Trạng thái lịch"],
                         [[d["MaHoaDon"], d["MaDatLich"], d["TenBenhNhan"], d["ChuyenKhoa"], d["LoaiHoaDon"], d["TongTien"], d["NgayThanhToan"] or "",
-                          d["PhuongThucThanhToan"] or "", d["TrangThaiLich"]] for d in dong])
+                          d["PhuongThucThanhToan"] or "", d["TrangThaiLich"]] for d in dong], "Cần hoàn tiền")
     rows = _phan_trang(query.order_by(HoaDon.NgayThanhToan, HoaDon.MaHoaDon), trang, soDong, response).all()
     return _dong_hoa_don(db, rows)
+
+
+# ------------------------------------------------------------------ chuyển bảng bất kỳ sang Excel
+_O = Optional[Union[StrictStr, StrictInt, StrictFloat, StrictBool]]
+
+
+class TrangTinh(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    ten: str = Field(min_length=1, max_length=31)
+    tieuDe: List[str] = Field(min_length=1, max_length=30)
+    dong: List[List[_O]] = Field(max_length=TOI_DA_DONG_CSV)   # mỗi dòng <= số tiêu đề (kiểm ở xuat_xlsx)
+
+
+class XlsxReq(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    tenTep: str = Field(pattern=r"^[A-Za-z0-9._-]{1,80}$")
+    trang: List[TrangTinh] = Field(min_length=1, max_length=8)
+
+
+@router.post("/xlsx")
+def xuat_xlsx(req: XlsxReq):
+    """Chuyển các bảng mà trang quản trị đang hiển thị thành tệp Excel (nhiều trang tính). Chỉ định dạng dữ liệu được gửi lên, không đọc CSDL."""
+    for t in req.trang:
+        for r in t.dong:
+            if len(r) > len(t.tieuDe):
+                raise HTTPException(status_code=422, detail="Số cột của dòng dữ liệu vượt số tiêu đề")
+            if any(isinstance(x, float) and not math.isfinite(x) for x in r):
+                raise HTTPException(status_code=422, detail="Ô số không hợp lệ (NaN hoặc vô cực)")
+            if any(isinstance(x, str) and len(x) > 2000 for x in r) or any(len(h) > 100 for h in t.tieuDe):
+                raise HTTPException(status_code=422, detail="Ô dữ liệu quá dài")
+    ten = req.tenTep if req.tenTep.lower().endswith(".xlsx") else req.tenTep + ".xlsx"
+    return _tra_xlsx(ten, [{"ten": t.ten, "tieuDe": t.tieuDe, "dong": t.dong} for t in req.trang])
