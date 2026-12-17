@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+from app.core import thu_dien_tu
 from app.core.database import get_db
 from app.core.gioi_han import GioiHan, lay_ip
 from starlette.concurrency import run_in_threadpool
@@ -282,6 +283,8 @@ def register(req: RegisterRequest, request: Request, db: Session = Depends(get_d
     GIOI_HAN_DANG_KY.ghi(_ip(request))
     ten = req.username.strip()
     email = _kiem_tra_email(req.email)
+    if not email:
+        raise HTTPException(status_code=422, detail="Vui lòng nhập email để nhận thư xác nhận và thông báo")
     if db.query(TaiKhoan).filter(TaiKhoan.TenDangNhap == ten).first():
         raise HTTPException(status_code=400, detail="Tên đăng nhập đã tồn tại")
     if email and _email_da_dung(db, email):
@@ -294,6 +297,7 @@ def register(req: RegisterRequest, request: Request, db: Session = Depends(get_d
     db.add(BenhNhan(MaBenhNhan=ma_bn, MaTaiKhoan=ma_tk, HoTen=req.full_name.strip(), NgaySinh=req.dob,
                     GioiTinh=req.gender, SDT=req.phone, TrangThai=True))
     db.commit()
+    thu_dien_tu.gui_chao_mung(email)   # sau commit; lỗi gửi thư không ảnh hưởng đăng ký
     return {"message": "Đăng ký thành công", "username": ten}
 
 
@@ -340,6 +344,7 @@ def google_login(req: GoogleLoginRequest, db: Session = Depends(get_db)):
         db.add(BenhNhan(MaBenhNhan=ma_bn, MaTaiKhoan=ma_tk, HoTen=name, NgaySinh=req.dob, GioiTinh=req.gender, SDT=req.phone,
                         AnhDaiDien=pic if pic and len(pic) <= 255 else None, TrangThai=True))
         db.commit()
+        thu_dien_tu.gui_chao_mung(email)   # tài khoản mới tạo bằng Google
 
     if user.MatKhau != MAT_KHAU_GOOGLE:
         # Email Google trùng tài khoản đăng ký bằng mật khẩu: không tự gộp, tránh chiếm tài khoản qua email.

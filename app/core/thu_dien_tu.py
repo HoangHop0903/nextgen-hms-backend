@@ -163,6 +163,87 @@ def gui_phieu(db: Session, ma_dat_lich: str, loai: str) -> bool:
         return False
 
 
+# ================= Khung thư chung (thư chào mừng, thư giới thiệu) =================
+def _web() -> str:
+    """Địa chỉ trang web giao diện (để gắn nút/liên kết trong thư). Ưu tiên FRONTEND_URL, sau đó origin https đầu tiên của CORS_ORIGINS."""
+    f = os.environ.get("FRONTEND_URL", "").strip().rstrip("/")
+    if f.startswith("https://"):
+        return f
+    for o in (os.environ.get("CORS_ORIGINS") or "").split(","):
+        o = o.strip().rstrip("/")
+        if o.startswith("https://"):
+            return o
+    return ""
+
+
+def _chan_lien_he() -> str:
+    """Dòng liên hệ ở chân thư: chỉ hiện mục nào đã cấu hình (CONTACT_HOTLINE, CONTACT_ADDRESS) và email hỗ trợ."""
+    muc = []
+    hl, dc = os.environ.get("CONTACT_HOTLINE", "").strip()[:30], os.environ.get("CONTACT_ADDRESS", "").strip()[:160]
+    if hl:
+        muc.append("Hotline: <b>%s</b>" % html.escape(hl))
+    cfg = _cau_hinh()
+    if cfg:
+        muc.append("Email: %s" % html.escape(cfg[0]))
+    if dc:
+        muc.append("Địa chỉ: %s" % html.escape(dc))
+    return " &nbsp;·&nbsp; ".join(muc)
+
+
+def _khung(tieu_de: str, doan_html: list, nut=None, banner: bool = False, chan_html: str = "", the_phu_html: str = "") -> str:
+    """Khung thư HTML dùng chung: thanh logo, (ảnh banner), tiêu đề, nội dung, nút hành động, chân thư. Mọi đoạn truyền vào PHẢI đã thoát HTML.
+    nut = (chữ, đường dẫn bắt đầu bằng /) gắn vào địa chỉ trang web; không có địa chỉ web thì bỏ nút."""
+    web, goc = _web(), os.environ.get("PUBLIC_BASE_URL", "").strip().rstrip("/")
+    anh = ('<img src="%s/api/v1/public/trang-anh/banner" alt="" width="600" style="display:block;width:100%%;max-width:600px;height:auto;border:0">' % html.escape(goc, quote=True)) if (banner and goc) else ""
+    bn = ""
+    if nut and web:
+        bn = ('<p style="margin:24px 0 8px"><a href="%s%s" style="display:inline-block;background:#2f5bff;color:#ffffff;padding:13px 28px;border-radius:10px;text-decoration:none;font-weight:700;font-size:15px">%s</a></p>'
+              % (html.escape(web, quote=True), html.escape(nut[1], quote=True), html.escape(nut[0])))
+    lh = _chan_lien_he()
+    return ('<div style="background:#f3f5fb;padding:24px 8px;font-family:Arial,Helvetica,sans-serif">'
+            '<div style="max-width:600px;margin:auto;background:#ffffff;border-radius:14px;overflow:hidden;border:1px solid #e3e7f1;color:#0a1a2c">'
+            '{{DAU}}%s'
+            '<div style="padding:28px 28px 8px"><h1 style="margin:0 0 16px;font-size:22px;line-height:1.3;color:#0a1a2c">%s</h1>%s%s%s</div>'
+            '<div style="padding:16px 28px 24px;border-top:1px solid #e3e7f1;margin-top:16px;font-size:12px;line-height:1.6;color:#6b7685">'
+            '%s%s<p style="margin:8px 0 0">Thư không chứa thông tin bệnh án. Dịch vụ không thay thế cấp cứu: khi nguy kịch hãy gọi <b>115</b>.</p></div>'
+            '</div></div>'
+            % (anh, html.escape(tieu_de), "".join('<p style="margin:0 0 14px;font-size:15px;line-height:1.65">%s</p>' % d for d in doan_html), the_phu_html, bn,
+               ("<p style=\"margin:0 0 8px\">%s</p>" % lh) if lh else "", ("<p style=\"margin:0 0 4px\">%s</p>" % chan_html) if chan_html else ""))
+
+
+def dung_thu_chao_mung(den: str) -> EmailMessage:
+    """Thư chào mừng sau khi đăng ký tài khoản. Không đưa họ tên/tên đăng nhập (người dùng tự nhập) vào thư để không bị lợi dụng soạn nội dung."""
+    tieu = "Chào mừng bạn đến với %s" % thuong_hieu.ten()
+    mo = "Tài khoản của bạn đã được tạo thành công. Từ bây giờ bạn có thể chủ động chăm sóc sức khỏe ngay trên điện thoại hoặc máy tính."
+    viec = [("Đặt lịch khám", "chọn chuyên khoa, bác sĩ, ngày giờ phù hợp và nhận phiếu khám điện tử qua email."),
+            ("Theo dõi hồ sơ", "xem lịch hẹn, hóa đơn, kết quả khám và đơn thuốc ở một nơi."),
+            ("Tập luyện tại nhà", "bài tập phục hồi có camera hướng dẫn tư thế theo thời gian thực."),
+            ("Cấp cứu khẩn cấp", "gửi yêu cầu cấp cứu kèm vị trí, và bật thông báo để nhận cập nhật từ đội cứu hộ.")]
+    the = ('<table role="presentation" style="border-collapse:collapse;width:100%;background:#f3f6ff;border-radius:10px;margin:4px 0 8px">'
+           + "".join('<tr><td style="padding:12px 16px;font-size:14px;line-height:1.55"><b style="color:#2f5bff">%s</b><br>%s</td></tr>' % (html.escape(a), html.escape(b)) for a, b in viec) + '</table>')
+    chan = "Bạn nhận thư này vì địa chỉ email này vừa được dùng để đăng ký tài khoản. Nếu không phải bạn, hãy bỏ qua thư này."
+    van_ban = "\n".join(["Xin chào quý khách,", "", mo, ""] + ["- %s: %s" % (a, b) for a, b in viec] + ["", chan, "Khi nguy kịch hãy gọi 115. Thư không chứa thông tin bệnh án."])
+    ban_html = _khung("Chào mừng bạn đến với %s" % "NextGen HMS", [html.escape("Xin chào quý khách,"), html.escape(mo), "Bạn có thể bắt đầu với những việc sau:"],
+                      nut=("Đặt lịch khám đầu tiên", "/benh-nhan/dat-lich.html"), banner=True, chan_html=html.escape(chan), the_phu_html=the)
+    van_ban, ban_html = _ten_van_ban(van_ban), _ten_html(ban_html)
+    m = EmailMessage()
+    m["Subject"], m["To"] = _ten_van_ban(tieu), den
+    m.set_content(van_ban)
+    m.add_alternative(ban_html, subtype="html")
+    return m
+
+
+def gui_chao_mung(den: str) -> bool:
+    """Gửi thư chào mừng; không bao giờ ném lỗi (đăng ký đã xong, lỗi thư không được ảnh hưởng)."""
+    try:
+        if not den or not _EMAIL.match(den) or _cau_hinh() is None:
+            return False
+        return gui_mot(dung_thu_chao_mung(den))
+    except Exception as e:  # noqa: BLE001
+        log.warning("Không gửi được thư chào mừng (%s)", type(e).__name__)
+        return False
+
+
 # ================= Thư quảng cáo =================
 def dung_thu_quang_cao(den: str, tieu_de: str, noi_dung: str, ten_nguoi_nhan: str, lien_ket_huy: str, thu_thu: bool = False) -> EmailMessage:
     """Thư quảng cáo theo quy định chống thư rác: tiêu đề bắt đầu bằng [QC], nêu rõ người gửi, lý do nhận thư và cách hủy nhận (liên kết trong thân thư và tiêu đề List-Unsubscribe một chạm).
@@ -174,13 +255,9 @@ def dung_thu_quang_cao(den: str, tieu_de: str, noi_dung: str, ten_nguoi_nhan: st
     chan = ("Đây là thư quảng cáo của NextGen HMS gửi tới bạn vì bạn đã đồng ý nhận thông tin ưu đãi. "
             "Nếu không muốn nhận nữa, bạn có thể hủy bất cứ lúc nào: ")
     van_ban = "\n\n".join([chao] + doan + [chan + lien_ket_huy])
-    ban_html = ('<div style="font-family:Arial,sans-serif;max-width:560px;margin:auto;color:#0a1a2c">'
-                '{{DAU}}'
-                '<div style="border:1px solid #e3e7f1;border-top:0;padding:20px;border-radius:0 0 12px 12px">'
-                '<p>%s</p>%s'
-                '<hr style="border:0;border-top:1px solid #e3e7f1;margin:20px 0">'
-                '<p style="font-size:12px;color:#6b7685">%s <a href="%s" style="color:#2f5bff">Hủy nhận thư quảng cáo</a></p></div></div>'
-                % (html.escape(chao), "".join("<p>%s</p>" % html.escape(d).replace("\n", "<br>") for d in doan), html.escape(chan), html.escape(lien_ket_huy, quote=True)))
+    ban_html = _khung(tieu_de, [html.escape(chao)] + [html.escape(d).replace("\n", "<br>") for d in doan],
+                      nut=("Đặt lịch khám ngay", "/benh-nhan/dat-lich.html"), banner=True,
+                      chan_html=html.escape(chan) + ' <a href="%s" style="color:#2f5bff">Hủy nhận thư quảng cáo</a>' % html.escape(lien_ket_huy, quote=True))
     van_ban, ban_html = _ten_van_ban(van_ban), _ten_html(ban_html)
     m = EmailMessage()
     m["Subject"] = tieu

@@ -191,6 +191,19 @@ def soan(req: SoanReq, db: Session = Depends(get_db), tk: TaiKhoan = Depends(yeu
     return _dong(c, {})
 
 
+class XemTruocReq(BaseModel):
+    TieuDe: str = Field(min_length=1, max_length=120)
+    NoiDung: str = Field(min_length=1, max_length=5000)
+
+
+@quan_tri.post("/preview")
+def xem_truoc(req: XemTruocReq, request: Request):
+    """Bản xem trước thư (HTML) đúng như khách sẽ thấy. Không gửi gì, không ghi gì."""
+    m = thu_dien_tu.dung_thu_quang_cao("xem-truoc@example.com", req.TieuDe.replace("\n", " ").strip(), req.NoiDung.strip(), "quý khách",
+                                       "%s/api/v1/public/email/unsubscribe?t=xem-truoc" % (os.environ.get("PUBLIC_BASE_URL", "").strip().rstrip("/") or str(request.base_url).rstrip("/")))
+    return {"tieuDe": m["Subject"], "html": m.get_body(preferencelist=("html",)).get_content()}
+
+
 @quan_tri.post("/{ma}/test")
 def gui_thu(ma: str, request: Request, db: Session = Depends(get_db), tk: TaiKhoan = Depends(yeu_cau_vai_tro("ADMIN"))):
     """Gửi bản thử tới email của chính tài khoản quản trị (không đụng danh sách khách)."""
