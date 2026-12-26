@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 from app.core import ho_tro, sepay as cong_sepay
 from app.core.database import get_db
 from app.core.gioi_han import GioiHan, lay_ip
-from app.core.ho_so import chi_tiet_benh_nhan, lich_su_kham
+from app.core.ho_so import chi_tiet_benh_nhan, dien_bien_sinh_hieu, lich_su_kham
 from app.core.security import get_password_hash
 from app.core.thu_dien_tu import gui_phieu
 from app.core.tien_ich import bay_gio_vn, tao_ma
@@ -497,6 +497,12 @@ def get_medical_records(patient: BenhNhan = Depends(get_current_patient), db: Se
     hs = ct["HoSoBenhAn"]
     return {"HoSo": hs, "TienSuBenh": hs["TienSuBenh"], "TienSuDiUng": patient.TienSuDiUng or "", "GhiChu": hs["GhiChu"],
             "PhieuKham": [{k: p[k] for k in ("MaPhieuKham", "NgayKham", "TrieuChung", "ChanDoan", "KetLuan", "MaICD", "HuongXuTri", "LoiDan", "NgayTaiKham")} | {"TenBacSi": p["BacSiKham"]} for p in ct["LichSuKham"]]}
+
+
+@router.get("/vitals-history")
+def get_vitals_history(patient: BenhNhan = Depends(get_current_patient), db: Session = Depends(get_db)):
+    """Diễn biến sinh hiệu của CHÍNH bệnh nhân đang đăng nhập (mã lấy từ token, không nhận từ đường dẫn)."""
+    return dien_bien_sinh_hieu(db, patient, bay_gio_vn().date())
 
 
 @router.get("/prescriptions")

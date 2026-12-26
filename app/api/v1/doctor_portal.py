@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 from app.api.v1.staff_portal import _co, _mau_tim, _phan_trang
 from app.core.dat_lich import khoa_lich_phong
 from app.core.database import get_db
-from app.core.ho_so import chi_tiet_benh_nhan, lich_su_kham
+from app.core.ho_so import chi_tiet_benh_nhan, dien_bien_sinh_hieu, lich_su_kham
 from app.core.cls import cls_cua_ca
 from app.core.kham_lam_sang import KhamLamSangReq, dong_kham_lam_sang, luu_kham_lam_sang
 from app.core.tien_ich import bay_gio_vn, tao_ma
@@ -313,6 +313,15 @@ def get_patient_details(ma_benh_nhan: str, doctor: BacSi = Depends(get_current_d
     ket_qua["CanhBaoDiUng"] = {"CoCanhBao": bool((bn.TienSuDiUng or "").strip()), "NoiDung": bn.TienSuDiUng}
     ket_qua["DonThuoc"] = don_thuoc
     return ket_qua
+
+
+@router.get("/patient/{ma_benh_nhan}/vitals-history")
+def get_patient_vitals_history(ma_benh_nhan: str, doctor: BacSi = Depends(get_current_doctor), db: Session = Depends(get_db)):
+    """Cùng quyền với hồ sơ bệnh nhân (không có lượt đã duyệt -> 404). Gồm số đo của mọi bác sĩ, CHỈ con số (chủ dự án chốt 26/12/2026)."""
+    bn = db.query(BenhNhan).filter(BenhNhan.MaBenhNhan == ma_benh_nhan).first()
+    if bn is None or not _co_quyen_benh_nhan(db, doctor, ma_benh_nhan):
+        raise HTTPException(status_code=404, detail="Không tìm thấy bệnh nhân")
+    return dien_bien_sinh_hieu(db, bn, bay_gio_vn().date())
 
 
 # ------------------------------------------------------------------ Thuốc

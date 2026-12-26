@@ -68,3 +68,28 @@ def chi_tiet_benh_nhan(db: Session, bn: BenhNhan, ma_bac_si: str = None, lich_su
                        "GhiChu": hs.GhiChu if hs and hs.GhiChu else ""},
         "LichSuKham": [{k: v for k, v in p.items() if k != "TenBacSi" and not k.startswith("_")} for p in lich_su],
     }
+
+
+_SINH_HIEU = ("Mach", "HuyetApTamThu", "HuyetApTamTruong", "NhietDo", "SpO2", "CanNang")
+
+
+def dien_bien_sinh_hieu(db: Session, bn: BenhNhan, hom_nay) -> dict:
+    """Số đo qua các lượt khám ĐÃ HOÀN TẤT (có phiếu khám) của một bệnh nhân, cũ trước mới sau, để vẽ biểu đồ.
+    CHỈ trả ngày và con số: không bác sĩ, không triệu chứng, chẩn đoán hay ghi chú (bác sĩ được xem cả số đo của bác sĩ khác).
+    Ngày của số đo là ngày TIẾP NHẬN (ngày bệnh nhân đến), không phải lúc hoàn tất phiếu: ca chờ cận lâm sàng có thể hoàn tất vào hôm sau.
+    LaNguoiLon=False (chưa đủ 16 tuổi ở lần đo CŨ NHẤT, hoặc không rõ ngày sinh): giao diện không tô ngưỡng người lớn."""
+    rows = (db.query(PhieuTiepNhan.NgayTiepNhan, KhamLamSang)
+            .select_from(PhieuKham)
+            .join(KhamLamSang, KhamLamSang.MaPhieuTiepNhan == PhieuKham.MaPhieuTiepNhan)
+            .join(PhieuTiepNhan, PhieuTiepNhan.MaPhieuTiepNhan == PhieuKham.MaPhieuTiepNhan)
+            .join(DatLichKham, DatLichKham.MaDatLich == PhieuTiepNhan.MaDatLich)
+            .filter(DatLichKham.MaBenhNhan == bn.MaBenhNhan)
+            .order_by(PhieuTiepNhan.NgayTiepNhan, PhieuKham.MaPhieuKham).all())
+    diem = []
+    for ngay, k in rows:
+        so = {c: (None if getattr(k, c) is None else float(getattr(k, c))) for c in _SINH_HIEU}
+        if any(v is not None for v in so.values()):
+            diem.append({"NgayKham": ngay, **so})
+    ns, moc = bn.NgaySinh, diem[0]["NgayKham"] if diem else hom_nay
+    tuoi = None if ns is None else moc.year - ns.year - ((moc.month, moc.day) < (ns.month, ns.day))
+    return {"LaNguoiLon": tuoi is not None and tuoi >= 16, "Diem": diem}
