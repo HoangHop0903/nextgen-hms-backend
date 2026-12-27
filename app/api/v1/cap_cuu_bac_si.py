@@ -126,7 +126,7 @@ def ho_so(ma: str, bs: BacSi = Depends(get_current_doctor), db: Session = Depend
 @router.get("/{ma}/vitals")
 def sinh_hieu(ma: str, bs: BacSi = Depends(get_current_doctor), db: Session = Depends(get_db)):
     GIOI_HAN_SINH_HIEU.chan_neu_vuot(bs.MaBacSi); GIOI_HAN_SINH_HIEU.ghi(bs.MaBacSi)
-    return _sinh_hieu_watch(_duoc_xem(db, bs, ma).MaBenhNhan)
+    return _sinh_hieu_watch(db, _duoc_xem(db, bs, ma).MaBenhNhan)
 
 
 @router.post("/{ma}/claim")

@@ -24,7 +24,7 @@ from sqlalchemy.orm import Session
 
 from app.api.v1.admin_portal import _them_tai_khoan
 from app.api.v1.patient_portal import get_current_patient
-from app.core import sinh_hieu_mo_phong as mo_phong
+from app.core import sinh_hieu_hien_tai, sinh_hieu_mo_phong as mo_phong
 from app.core.database import get_db
 from app.core import thong_bao_day
 from app.core.bac_si_cap_cuu import bac_si_nhan, bao_bac_si, dang_truc
@@ -495,23 +495,25 @@ def _ho_so_tom_tat(db: Session, ma_benh_nhan: str, sau_khi_nhan: bool) -> dict:
     return kq
 
 
-def _sinh_hieu_watch(ma_benh_nhan: str) -> dict:
-    """Sinh hiệu MÔ PHỎNG kiểu Apple Watch của một ca CHUYỂN NẶNG (nhịp tim, SpO2, HRV, ECG, té ngã; không huyết áp/nhiệt độ vì Apple Watch không đo). Không đụng CSDL, không lộ mã bệnh nhân."""
-    t = time.time()
-    return {"moPhong": True, "thoiDiem": bay_gio_vn().isoformat(), "mocUnix": t, **mo_phong.do_watch_nang(ma_benh_nhan, t)}
+def _sinh_hieu_watch(db: Session, ma_benh_nhan: str) -> dict:
+    """Sinh hiệu MÔ PHỎNG dạng Apple Watch (nhịp tim, SpO2, HRV, ECG, té ngã), CÙNG NGUỒN với hồ sơ bên quản trị/bác sĩ. Chỉ đọc CSDL, không lộ mã bệnh nhân."""
+    t, _, v, chung, _ = sinh_hieu_hien_tai.hien_tai(db, ma_benh_nhan)
+    # không trả điểm số / danh sách bất thường / mức bất ổn của hồ sơ khám: chúng nói về huyết áp, nhiệt độ và bệnh nền mà đội chưa nhận ca không được biết
+    return {"moPhong": True, "thoiDiem": bay_gio_vn().isoformat(), "mocUnix": t, "conLai": sinh_hieu_hien_tai.con_lai(), **mo_phong.kieu_watch(v),
+            "mucChung": chung["muc"], "diemChung": None, "batThuong": [], "batOn": 0.6 if chung["muc"] == "Nang" else 0.0}
 
 
 def _xem(d: DoiCuuHo, ma_benh_nhan: str, noi: str, ma: str, ho_so: bool, db: Session) -> dict:
     if not ho_so:
         GIOI_HAN_SINH_HIEU.chan_neu_vuot(d.MaDoi); GIOI_HAN_SINH_HIEU.ghi(d.MaDoi)
-        return _sinh_hieu_watch(ma_benh_nhan)
+        return _sinh_hieu_watch(db, ma_benh_nhan)
     GIOI_HAN_XEM_HO_SO.chan_neu_vuot(d.MaDoi); GIOI_HAN_XEM_HO_SO.ghi(d.MaDoi)
     # nhật ký truy cập hồ sơ: log + (với lời mời) cột DaXemHoSo trong CSDL, bằng chứng bền đội nào đã xem hồ sơ bệnh nhân nào
     log.info("Đội cứu hộ %s xem hồ sơ bệnh nhân %s (%s %s)", d.MaDoi, ma_benh_nhan, noi, ma)
     if noi == "lời mời":
         db.query(LoiMoiCapCuu).filter(LoiMoiCapCuu.MaLoiMoi == ma, LoiMoiCapCuu.DaXemHoSo.is_(None)).update({"DaXemHoSo": bay_gio_vn()})
         db.commit()
-    return {"benhNhan": _ho_so_tom_tat(db, ma_benh_nhan, noi == "ca"), "sinhHieu": _sinh_hieu_watch(ma_benh_nhan)}
+    return {"benhNhan": _ho_so_tom_tat(db, ma_benh_nhan, noi == "ca"), "sinhHieu": _sinh_hieu_watch(db, ma_benh_nhan)}
 
 
 @doi.get("/invitations/{ma}/patient")
