@@ -15,6 +15,7 @@ import jwt
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.core.bac_si_cap_cuu import bao_bac_si
 from app.core import thong_bao_day
 from app.core.config import settings
 from app.core.gioi_han import GioiHan
@@ -102,6 +103,7 @@ def tao_ca(db: Session, ma: str, row: GiamSatNguyKich) -> str:
     except IntegrityError:                              # vừa có yêu cầu khác cùng lúc
         return "da_co"
     dieu_phoi(db, yc)
+    bao_bac_si(db, yc, "SOS: hệ thống phát hiện ca nguy kịch", "Mở trang Cấp cứu để xem và nhận tư vấn.")
     row.MaYeuCau, row.TuTao = yc.MaYeuCau, True
     _bao_benh_nhan(db, ma, "Cảnh báo sinh hiệu bất thường", "Hệ thống phát hiện chỉ số sinh hiệu của bạn có bất thường và đã gọi đội cứu hộ gần nhất đến vị trí của bạn.",
                    "bn-nk-" + yc.MaYeuCau, {"a": "khong-sao", "k": tao_token_huy(yc.MaYeuCau, ma)})   # không đưa số đo vào thông báo (hiện trên màn hình khóa); "k" = mã cho nút Tôi không sao
@@ -148,6 +150,7 @@ def _huy_yeu_cau(db: Session, yc: YeuCauCapCuu, ly_do: str) -> None:
     yc.TrangThai, yc.NgayKetThuc, yc.KetQua = "Huy", bay_gio_vn(), ly_do
     for lm in db.query(LoiMoiCapCuu).filter(LoiMoiCapCuu.MaYeuCau == yc.MaYeuCau, LoiMoiCapCuu.TrangThai == "ChoPhanHoi").all():
         lm.TrangThai = "Huy"
+    bao_bac_si(db, yc, "Ca cấp cứu đã được hủy", "Ca do hệ thống phát hiện đã được hủy.")
     if doi is not None:
         thong_bao_day.xep_hang(db, doi.MaTaiKhoan, {"t": "Ca cứu hộ đã được hủy", "n": "Ca vừa nhận đã được hủy (%s). Bạn không cần đến nữa." % ly_do.lower(), "u": "/cuu-ho/tong-quan.html", "g": "sos-" + yc.MaYeuCau, "r": False})
 

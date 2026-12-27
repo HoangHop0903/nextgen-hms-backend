@@ -47,6 +47,16 @@ class YeuCauCapCuu(Base):
     NgayNhan = Column(DateTime)
     NgayKetThuc = Column(DateTime)
     KetQua = Column(String(500))
+    MaBacSiTuVan = Column(String(10), ForeignKey('BacSi.MaBacSi'))   # bác sĩ trực nhận tư vấn (51_bac_si_cap_cuu.sql); không phải bên đi đón
+    NgayNhanTuVan = Column(DateTime)
+    ChiDan = Column(String(1000))
+
+
+class NhatKyXemCapCuu(Base):
+    __tablename__ = 'NhatKyXemCapCuu'
+    MaYeuCau = Column(String(10), ForeignKey('YeuCauCapCuu.MaYeuCau', ondelete='CASCADE'), primary_key=True)
+    MaBacSi = Column(String(10), ForeignKey('BacSi.MaBacSi'), primary_key=True)
+    LucXem = Column(DateTime, nullable=False, server_default=text('now()'))
 
 
 class LoiMoiCapCuu(Base):

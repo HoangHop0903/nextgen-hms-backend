@@ -19,7 +19,7 @@ router = APIRouter()
 TOI_DA_THIET_BI = 5
 GIOI_HAN_DANG_KY = GioiHan(toi_da=20, cua_so_giay=10 * 60)
 GIOI_HAN_THU = GioiHan(toi_da=3, cua_so_giay=10 * 60)
-nguoi_dung = yeu_cau_vai_tro("CUUHO", "BENHNHAN")
+nguoi_dung = yeu_cau_vai_tro("CUUHO", "BENHNHAN", "BACSI")
 
 
 class Khoa(BaseModel):
