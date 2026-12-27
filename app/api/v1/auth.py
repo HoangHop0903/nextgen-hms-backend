@@ -7,6 +7,7 @@ import uuid
 from typing import Optional
 
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile, status
+from google.auth import exceptions as google_loi
 from google.auth.transport import requests as google_requests
 from google.oauth2 import id_token
 from pydantic import BaseModel, Field, field_validator
@@ -165,25 +166,30 @@ def _ho_so_theo_vai_tro(db: Session, tk: TaiKhoan):
 @router.put("/profile")
 def update_profile(req: UpdateProfileRequest, request: Request, db: Session = Depends(get_db), current_user: TaiKhoan = Depends(get_current_user_account),
                    token_hien_tai: str = Depends(oauth2_scheme)):
-    token_moi = None
+    token_moi, email = None, None
+    if req.email:
+        email = _kiem_tra_email(req.email)
+    doi_email = bool(email) and (current_user.Email or "").lower() != email
+    if req.mat_khau or doi_email:
+        # Tài khoản Google: không đặt mật khẩu, không đổi email (email là thứ Google dùng để nhận ra hồ sơ).
+        if current_user.MatKhau == MAT_KHAU_GOOGLE:
+            raise HTTPException(status_code=400, detail="Tài khoản đăng nhập bằng Google không đổi được email hay đặt mật khẩu")
+        # Đổi email cũng phải có mật khẩu: email nhận được liên kết "quên mật khẩu", ai đổi được email là chiếm được tài khoản.
+        khoa = (_ip(request), "doi-mk:" + current_user.MaTaiKhoan)
+        GIOI_HAN_IP_TEN.chan_neu_vuot(khoa)
+        dung, _ = kiem_tra_mat_khau(req.mat_khau_cu or "", current_user.MatKhau)
+        if not dung:
+            GIOI_HAN_IP_TEN.ghi(khoa)
+            raise HTTPException(status_code=400, detail="Mật khẩu hiện tại không đúng")
+        GIOI_HAN_IP_TEN.xoa(khoa)
+    if doi_email and _email_da_dung(db, email, current_user.MaTaiKhoan):
+        raise HTTPException(status_code=400, detail="Email đã được sử dụng bởi người khác")
     if req.mat_khau:
-        if current_user.MatKhau != MAT_KHAU_GOOGLE:  # tài khoản Google chưa có mật khẩu thì được đặt lần đầu
-            khoa = (_ip(request), "doi-mk:" + current_user.MaTaiKhoan)
-            GIOI_HAN_IP_TEN.chan_neu_vuot(khoa)
-            dung, _ = kiem_tra_mat_khau(req.mat_khau_cu or "", current_user.MatKhau)
-            if not dung:
-                GIOI_HAN_IP_TEN.ghi(khoa)
-                raise HTTPException(status_code=400, detail="Mật khẩu hiện tại không đúng")
-            GIOI_HAN_IP_TEN.xoa(khoa)
         current_user.MatKhau = _mat_khau_moi(req.mat_khau)
         ghi_nho = giai_ma_token(token_hien_tai).get("gn") is True  # phiên đang "ghi nhớ" thì token mới cũng vậy
         token_moi = tao_token(current_user.MaTaiKhoan, current_user.VaiTro, current_user.MatKhau, ghi_nho)  # token cũ hết hiệu lực
-    if req.email:
-        email = _kiem_tra_email(req.email)
-        if _email_da_dung(db, email, current_user.MaTaiKhoan):
-            raise HTTPException(status_code=400, detail="Email đã được sử dụng bởi người khác")
-        if (current_user.Email or "").lower() != email.lower():
-            _thu_hoi_dong_y_quang_cao(db, current_user.MaTaiKhoan)   # đổi địa chỉ thì sự đồng ý nhận thư quảng cáo của địa chỉ cũ không còn hiệu lực
+    if doi_email:
+        _thu_hoi_dong_y_quang_cao(db, current_user.MaTaiKhoan)   # đổi địa chỉ thì sự đồng ý nhận thư quảng cáo của địa chỉ cũ không còn hiệu lực
         current_user.Email = email
     if req.ho_ten or req.sdt or req.anh_dai_dien:
         ho_so = _ho_so_theo_vai_tro(db, current_user)
@@ -313,14 +319,22 @@ class GoogleLoginRequest(BaseModel):
     gender: Optional[str] = None
 
 
+@router.get("/google-config")
+def google_config():
+    """Mã ứng dụng Google (công khai, không phải bí mật) để trang đăng nhập dựng nút; rỗng thì trang không hiện nút."""
+    return {"client_id": os.environ.get("GOOGLE_CLIENT_ID", "").strip()}
+
+
 @router.post("/google-login")
 def google_login(req: GoogleLoginRequest, db: Session = Depends(get_db)):
-    client_id = os.environ.get("GOOGLE_CLIENT_ID", "") or GOOGLE_CLIENT_ID
+    client_id = (os.environ.get("GOOGLE_CLIENT_ID", "") or GOOGLE_CLIENT_ID).strip()
     if not client_id:
         raise HTTPException(status_code=503, detail="Chức năng đăng nhập Google chưa được cấu hình. Vui lòng liên hệ quản trị viên.")
     try:
-        idinfo = id_token.verify_oauth2_token(req.token, google_requests.Request(), client_id)
-    except ValueError:
+        idinfo = id_token.verify_oauth2_token(req.token, google_requests.Request(), client_id, clock_skew_in_seconds=10)
+    except google_loi.TransportError:
+        raise HTTPException(status_code=503, detail="Chưa liên lạc được với Google, vui lòng thử lại")
+    except (ValueError, google_loi.GoogleAuthError):
         raise HTTPException(status_code=401, detail="Token Google không hợp lệ")
     if idinfo.get("email_verified") is not True or not idinfo.get("email"):
         raise HTTPException(status_code=401, detail="Email Google chưa được xác minh")
@@ -331,6 +345,8 @@ def google_login(req: GoogleLoginRequest, db: Session = Depends(get_db)):
     if not user:
         if not (req.phone and req.dob and req.gender in GIOI_TINH):
             raise HTTPException(status_code=428, detail="Cần bổ sung số điện thoại, ngày sinh và giới tính để tạo hồ sơ bệnh nhân (gửi kèm phone, dob, gender)")
+        if req.dob > bay_gio_vn().date():
+            raise HTTPException(status_code=422, detail="Ngày sinh không được ở tương lai")
         ten = re.sub(r"[^A-Za-z0-9._-]", "", email.split("@")[0])[:40] or "user"
         if _DANG_SDT.match(ten) or db.query(TaiKhoan.MaTaiKhoan).filter(TaiKhoan.TenDangNhap == ten).first():
             ten = "%s.%s" % (ten[:40], secrets.token_hex(3))
@@ -349,6 +365,8 @@ def google_login(req: GoogleLoginRequest, db: Session = Depends(get_db)):
     if user.MatKhau != MAT_KHAU_GOOGLE:
         # Email Google trùng tài khoản đăng ký bằng mật khẩu: không tự gộp, tránh chiếm tài khoản qua email.
         raise HTTPException(status_code=409, detail="Email này đã có tài khoản đăng ký bằng mật khẩu, hãy đăng nhập bằng mật khẩu")
+    if not user.EmailDaXacMinh:   # email bị đổi sau khi tạo (ví dụ quản trị sửa): chưa chắc còn là người này
+        raise HTTPException(status_code=409, detail="Email của tài khoản này chưa được xác nhận, vui lòng liên hệ bệnh viện")
     if not user.TrangThai:
         raise HTTPException(status_code=403, detail="Tài khoản đã bị khoá")
     if (user.VaiTro or "").strip().upper() != "BENHNHAN":

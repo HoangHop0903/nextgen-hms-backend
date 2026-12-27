@@ -1,5 +1,6 @@
 from fastapi import APIRouter, Depends
 from .auth import router as auth_router
+from .quen_mat_khau import router as quen_mat_khau_router
 from .patient_portal import router as patient_portal_router
 from .doctor_portal import router as doctor_portal_router
 from .staff_portal import router as staff_portal_router
@@ -27,6 +28,7 @@ from app.core.xac_thuc import yeu_cau_vai_tro
 
 api_router = APIRouter()
 api_router.include_router(auth_router, prefix="/auth", tags=["Auth"])
+api_router.include_router(quen_mat_khau_router, prefix="/auth", tags=["Auth"])
 api_router.include_router(patient_portal_router, prefix="/patient", tags=["Patient Portal"])
 api_router.include_router(doctor_portal_router, prefix="/doctor", tags=["Doctor Portal"])
 api_router.include_router(cls_bac_si_router, prefix="/doctor", tags=["Doctor CLS"])
