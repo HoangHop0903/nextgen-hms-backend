@@ -1,5 +1,5 @@
 """Yêu cầu cấp cứu. Nguồn sự thật: ThietKeCSDL/sql/28_cap_cuu.sql."""
-from sqlalchemy import Boolean, Column, DateTime, Float, ForeignKey, String, text
+from sqlalchemy import Boolean, Column, DateTime, Float, ForeignKey, String, Text, text
 from sqlalchemy.types import REAL
 
 from app.core.database import Base
@@ -105,3 +105,18 @@ class GiamSatNguyKich(Base):
     TuTao = Column(Boolean, nullable=False, server_default=text('false'))
     KetThuc = Column(DateTime)
     MaTaiKhoanBat = Column(String(10))
+
+
+class CuocGoiSos(Base):
+    """Cuộc gọi thoại mới nhất của một ca cấp cứu (52_goi_thoai_sos.sql)."""
+    __tablename__ = 'CuocGoiSos'
+    MaYeuCau = Column(String(10), ForeignKey('YeuCauCapCuu.MaYeuCau', ondelete='CASCADE'), primary_key=True)
+    MaCuocGoi = Column(String(32), nullable=False)
+    MaBacSi = Column(String(10), ForeignKey('BacSi.MaBacSi'), nullable=False)
+    NguoiGoi = Column(String(2), nullable=False)
+    TrangThai = Column(String(8), nullable=False)
+    LoiMoi = Column(Text)
+    TraLoi = Column(Text)
+    NgayTao = Column(DateTime, nullable=False)
+    ThayBN = Column(DateTime, nullable=False)
+    ThayBS = Column(DateTime, nullable=False)
