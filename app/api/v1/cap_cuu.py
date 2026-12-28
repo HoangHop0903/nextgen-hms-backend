@@ -5,7 +5,8 @@
   quan_tri  (/admin/rescue)     : điều phối viên (admin) xem các ca và các đội trên bản đồ, giao ca bằng tay, thêm đội mới
 
 Điều phối KHÔNG cần tiến trình nền (máy chủ chạy dạng hàm theo yêu cầu): mỗi lần bệnh nhân hỏi trạng thái, máy chủ khóa dòng yêu cầu rồi
-MỜI ĐỘI SẴN SÀNG GẦN NHẤT (trong 10 km, chưa bận). Lời mời mở GIAY_MOI giây; đội từ chối hoặc không trả lời thì mời đội gần kế tiếp.
+MỜI CÙNG LÚC MỌI ĐỘI SẴN SÀNG (trong 10 km, chưa bận); đội nào bấm nhận trước được ca, lời mời của các đội còn lại đóng ngay.
+Lời mời mở đến hết thời gian tìm (GIAY_MOI = TONG_CHO_GIAY); đội bật sẵn sàng muộn cũng được mời. Đội đã từ chối thì không mời lại.
 Tổng thời gian tìm tối đa TONG_CHO_GIAY giây, hết thì KhongCoNguoi và giao diện gợi ý gọi 115. Admin có thể giao ca bằng tay bất cứ lúc nào.
 
 Riêng tư: lời mời cho đội thấy khoảng cách, mô tả VÀ (theo quyết định của chủ hệ thống, để đội nắm tình hình trước khi nhận) hồ sơ y tế tóm tắt + sinh hiệu mô phỏng
@@ -43,7 +44,7 @@ quan_tri = APIRouter()
 DANG_XU_LY = ("TimBacSi", "DaNhan", "DangDen", "DaDen", "ChuyenVien")
 DANG_LAM = ("DaNhan", "DangDen", "DaDen", "ChuyenVien")
 TONG_CHO_GIAY = 240           # tổng thời gian tìm đội kể từ lúc bắt đầu tìm; quá thì KhongCoNguoi
-GIAY_MOI = 45                 # mỗi lời mời mở ngần này giây rồi chuyển sang đội kế
+GIAY_MOI = TONG_CHO_GIAY       # mời đồng loạt nên lời mời mở đến hết thời gian tìm
 GIAY_VI_TRI_CU = 90           # vị trí xe cũ hơn mức này thì không được mời
 GIAY_BAO_DOI_KHAC = 10 * 60     # đội sẵn sàng được báo "đã có đội khác nhận" trong ngần này thời gian kể từ lúc nhận
 BAN_KINH_KM = 10.0            # chỉ mời đội sẵn sàng trong vòng bán kính này (đường chim bay)
@@ -156,7 +157,7 @@ def _het_han_loi_moi(db: Session, yc: YeuCauCapCuu, bay_gio) -> None:
 
 def dieu_phoi(db: Session, yc: YeuCauCapCuu) -> None:
     """Gọi khi ĐÃ khóa dòng yêu cầu. Chỉ tác động khi yêu cầu còn ở TimBacSi (nghĩa là đang tìm đội). Người gọi tự commit.
-    Mỗi lúc chỉ có MỘT lời mời mở; hết hạn hoặc bị từ chối thì mời đội sẵn sàng gần kế tiếp."""
+    Mời đồng loạt mọi đội đủ điều kiện chưa được mời. Đội nào nhận trước được ca (khóa dòng ca ở bước nhận)."""
     if yc.TrangThai != "TimBacSi":
         return
     bay_gio = bay_gio_vn()
@@ -178,15 +179,10 @@ def dieu_phoi(db: Session, yc: YeuCauCapCuu) -> None:
     han_tong = yc.BatDauTim + datetime.timedelta(seconds=TONG_CHO_GIAY)
     if (han_tong - bay_gio).total_seconds() < 1:
         return
-    dang_cho = False
     for lm in db.query(LoiMoiCapCuu).filter(LoiMoiCapCuu.MaYeuCau == yc.MaYeuCau, LoiMoiCapCuu.MaDoi.isnot(None), LoiMoiCapCuu.TrangThai == "ChoPhanHoi").all():
         d = db.get(DoiCuuHo, lm.MaDoi)
-        if d is not None and d.DangTruc:
-            dang_cho = True
-        else:
-            lm.TrangThai = "Huy"                                # đội vừa tắt sẵn sàng: không chờ đội đó nữa, mời đội kế ngay
-    if dang_cho:
-        return                                                  # đang chờ một đội trả lời
+        if d is None or not d.DangTruc:
+            lm.TrangThai = "Huy"                                # đội vừa tắt sẵn sàng: đóng lời mời, bật lại thì được mời lại
     ban = {r[0] for r in db.query(YeuCauCapCuu.MaDoi).filter(YeuCauCapCuu.TrangThai.in_(DANG_LAM), YeuCauCapCuu.MaDoi.isnot(None)).all()}
     da_co = {lm.MaDoi: lm for lm in db.query(LoiMoiCapCuu).filter(LoiMoiCapCuu.MaYeuCau == yc.MaYeuCau, LoiMoiCapCuu.MaDoi.isnot(None)).all()}
     chon = []
@@ -194,20 +190,17 @@ def dieu_phoi(db: Session, yc: YeuCauCapCuu) -> None:
         if d.MaDoi in ban:
             continue
         lm = da_co.get(d.MaDoi)
-        if lm is not None and lm.TrangThai != "Huy":            # đã trả lời / hết hạn / từ chối thì không mời lại; "Huy" (đội đang bận ca khác lúc đó) thì mời lại được
+        if lm is not None and lm.TrangThai != "Huy":            # đang mở / đã trả lời / hết hạn / từ chối thì không mời lại; "Huy" (đội đang bận ca khác lúc đó) thì mời lại được
             continue
         km = khoang_cach_km(yc.ViDo, yc.KinhDo, d.ViDo, d.KinhDo)
         if km <= BAN_KINH_KM:
             chon.append((km, d.MaDoi, lm, d.MaTaiKhoan))
-    if not chon:
-        return
-    km, ma_doi, lm, ma_tk_doi = min(chon, key=lambda x: (x[0], x[1]))
-    han = min(bay_gio + datetime.timedelta(seconds=GIAY_MOI), han_tong)
-    if lm is None:
-        db.add(LoiMoiCapCuu(MaLoiMoi=tao_ma("LM"), MaYeuCau=yc.MaYeuCau, MaDoi=ma_doi, KhoangCachKm=round(km, 2), TrangThai="ChoPhanHoi", NgayGui=bay_gio, HetHan=han))
-    else:
-        lm.TrangThai, lm.KhoangCachKm, lm.NgayGui, lm.HetHan = "ChoPhanHoi", round(km, 2), bay_gio, han
-    thong_bao_day.xep_hang(db, ma_tk_doi, {"t": "SOS: có ca cứu hộ gần xe của đội", "n": "Cách xe khoảng %.1f km. Mở ngay để nhận ca (còn %d giây)." % (km, GIAY_MOI), "u": "/cuu-ho/tong-quan.html", "g": "sos-" + yc.MaYeuCau, "r": True})
+    for km, ma_doi, lm, ma_tk_doi in sorted(chon, key=lambda x: (x[0], x[1])):
+        if lm is None:
+            db.add(LoiMoiCapCuu(MaLoiMoi=tao_ma("LM"), MaYeuCau=yc.MaYeuCau, MaDoi=ma_doi, KhoangCachKm=round(km, 2), TrangThai="ChoPhanHoi", NgayGui=bay_gio, HetHan=han_tong))
+        else:
+            lm.TrangThai, lm.KhoangCachKm, lm.NgayGui, lm.HetHan = "ChoPhanHoi", round(km, 2), bay_gio, han_tong
+        thong_bao_day.xep_hang(db, ma_tk_doi, {"t": "SOS: có ca cứu hộ gần xe của đội", "n": "Cách xe khoảng %.1f km. Mở ngay để nhận ca, đội nhận trước được ca." % km, "u": "/cuu-ho/tong-quan.html", "g": "sos-" + yc.MaYeuCau, "r": True})
 
 
 def thuc_dieu_phoi(db: Session) -> None:
@@ -230,7 +223,7 @@ def _trang_thai_cho_benh_nhan(db: Session, yc: YeuCauCapCuu) -> dict:
     if yc.TrangThai == "TimBacSi":
         ds = db.query(LoiMoiCapCuu).filter(LoiMoiCapCuu.MaYeuCau == yc.MaYeuCau, LoiMoiCapCuu.MaDoi.isnot(None)).all()
         mo = [lm for lm in ds if lm.TrangThai == "ChoPhanHoi" and lm.HetHan > bay_gio]
-        kq["dangMoi"] = {"daMoi": len(ds), "dangCho": bool(mo), "gannhatKm": round(mo[0].KhoangCachKm, 1) if mo else None}   # không lộ tên đội đang được hỏi
+        kq["dangMoi"] = {"daMoi": len(ds), "dangCho": bool(mo), "gannhatKm": round(min(lm.KhoangCachKm for lm in mo), 1) if mo else None}   # không lộ tên đội đang được hỏi
     elif yc.MaDoi and yc.TrangThai in DANG_LAM:
         d = db.query(DoiCuuHo).filter(DoiCuuHo.MaDoi == yc.MaDoi).first()
         vt = {"viDo": d.ViDo, "kinhDo": d.KinhDo, "capNhat": d.CapNhat} if d and d.ViDo is not None and d.KinhDo is not None else None
