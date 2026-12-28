@@ -45,6 +45,7 @@ DANG_LAM = ("DaNhan", "DangDen", "DaDen", "ChuyenVien")
 TONG_CHO_GIAY = 240           # tổng thời gian tìm đội kể từ lúc bắt đầu tìm; quá thì KhongCoNguoi
 GIAY_MOI = 45                 # mỗi lời mời mở ngần này giây rồi chuyển sang đội kế
 GIAY_VI_TRI_CU = 90           # vị trí xe cũ hơn mức này thì không được mời
+GIAY_BAO_DOI_KHAC = 10 * 60     # đội sẵn sàng được báo "đã có đội khác nhận" trong ngần này thời gian kể từ lúc nhận
 BAN_KINH_KM = 10.0            # chỉ mời đội sẵn sàng trong vòng bán kính này (đường chim bay)
 TOC_DO_KMH, HE_SO_DUONG = 30.0, 1.4                  # ước lượng thời gian đến: đường chim bay x 1,4 ở 30 km/h
 GIOI_HAN_TAO = GioiHan(toi_da=3, cua_so_giay=10 * 60)       # theo bệnh nhân
@@ -381,7 +382,20 @@ def trang_thai_doi(d: DoiCuuHo = Depends(get_current_rescue), db: Session = Depe
     return {"dangTruc": bool(d.DangTruc), "capNhat": d.CapNhat, "tenDoi": d.TenDoi, "bienSo": d.BienSo,
             "loiMoi": [{"ma": lm.MaLoiMoi, "khoangCachKm": round(lm.KhoangCachKm, 1), "moTa": yc.MoTa, "conLaiGiay": max(0, int((lm.HetHan - bay_gio).total_seconds())), "tongGiay": GIAY_MOI}
                        for lm, yc in sorted(moi, key=lambda x: x[0].KhoangCachKm)],
-            "nhiemVu": _nhiem_vu_cho_doi(db, nv) if nv else None}
+            "nhiemVu": _nhiem_vu_cho_doi(db, nv) if nv else None,
+            "daCoDoi": _ca_doi_khac_nhan(db, d, bay_gio) if nv is None else []}
+
+
+def _ca_doi_khac_nhan(db: Session, d: DoiCuuHo, bay_gio) -> list:
+    """Ca vừa được ĐỘI KHÁC nhận, để đội đang sẵn sàng biết là không cần đi.
+    Chỉ trả tên đội nhận và bước đang làm. KHÔNG trả mã ca, khoảng cách hay lọc theo vị trí: vị trí đội do đội tự khai,
+    nên bất cứ con số nào phụ thuộc vào nó đều cho phép đội không nhận ca dò ra chỗ bệnh nhân."""
+    if not d.DangTruc:
+        return []
+    rows = (db.query(YeuCauCapCuu.TrangThai, DoiCuuHo.TenDoi).join(DoiCuuHo, DoiCuuHo.MaDoi == YeuCauCapCuu.MaDoi)
+            .filter(YeuCauCapCuu.TrangThai.in_(DANG_LAM), YeuCauCapCuu.MaDoi != d.MaDoi,
+                    YeuCauCapCuu.NgayNhan >= bay_gio - datetime.timedelta(seconds=GIAY_BAO_DOI_KHAC)).order_by(YeuCauCapCuu.NgayNhan.desc()).all())
+    return [{"tenDoi": ten, "trangThai": tt} for tt, ten in rows]
 
 
 def _loi_moi_cua_toi(db: Session, d: DoiCuuHo, ma: str):
