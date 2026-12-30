@@ -22,7 +22,7 @@ from app.core.bac_si_cap_cuu import HAN_TRUC_GIO, bac_si_nhan, bao_bac_si, dang_
 from app.core.database import get_db
 from app.core.gioi_han import GioiHan
 from app.core.tien_ich import bay_gio_vn
-from app.models.cap_cuu import BacSiTruc, DoiCuuHo, NhatKyXemCapCuu, YeuCauCapCuu
+from app.models.cap_cuu import BacSiTruc, DoiCuuHo, HoiChanThanhVien, NhatKyXemCapCuu, YeuCauCapCuu
 from app.models.models import BacSi, BenhNhan
 
 router = APIRouter()
@@ -145,6 +145,7 @@ def nhan_tu_van(ma: str, bs: BacSi = Depends(get_current_doctor), db: Session = 
             return {"ok": True}
         raise HTTPException(status_code=409, detail="Ca này đã có bác sĩ khác nhận tư vấn")
     yc.MaBacSiTuVan, yc.NgayNhanTuVan, yc.ChiDan = bs.MaBacSi, bay_gio_vn(), None
+    db.query(HoiChanThanhVien).filter(HoiChanThanhVien.MaYeuCau == ma).delete()   # chủ trì (mới hoặc quay lại) phải tự mời lại
     _bao_doi(db, yc, "SOS: đã có bác sĩ hỗ trợ ca của đội")
     db.commit()
     return {"ok": True}

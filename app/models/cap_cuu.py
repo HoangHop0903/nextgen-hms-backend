@@ -120,3 +120,27 @@ class CuocGoiSos(Base):
     NgayTao = Column(DateTime, nullable=False)
     ThayBN = Column(DateTime, nullable=False)
     ThayBS = Column(DateTime, nullable=False)
+
+
+class HoiChanThanhVien(Base):
+    """Bác sĩ trong phòng hội chẩn của một ca (53_phong_hoi_chan.sql)."""
+    __tablename__ = 'HoiChanThanhVien'
+    MaYeuCau = Column(String(10), ForeignKey('YeuCauCapCuu.MaYeuCau', ondelete='CASCADE'), primary_key=True)
+    MaBacSi = Column(String(10), ForeignKey('BacSi.MaBacSi'), primary_key=True)
+    MaBacSiMoi = Column(String(10), ForeignKey('BacSi.MaBacSi'), nullable=False)
+    ThayLuc = Column(DateTime)
+
+
+class HoiChanTin(Base):
+    """Chat, chỉ định và số đo tại chỗ trong phòng hội chẩn (53_phong_hoi_chan.sql)."""
+    __tablename__ = 'HoiChanTin'
+    MaTin = Column(String(10), primary_key=True)
+    MaYeuCau = Column(String(10), ForeignKey('YeuCauCapCuu.MaYeuCau', ondelete='CASCADE'), nullable=False)
+    Loai = Column(String(7), nullable=False)
+    MaBacSi = Column(String(10), ForeignKey('BacSi.MaBacSi'))
+    MaDoi = Column(String(10), ForeignKey('DoiCuuHo.MaDoi'))
+    NoiDung = Column(String(500), nullable=False)
+    NgayTao = Column(DateTime, nullable=False)
+    NgayNhan = Column(DateTime)
+    NgayLam = Column(DateTime)
+    NgayHuy = Column(DateTime)

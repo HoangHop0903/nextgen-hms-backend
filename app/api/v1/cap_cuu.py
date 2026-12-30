@@ -33,7 +33,7 @@ from app.core.gioi_han import GioiHan
 from app.core.ho_so import lich_su_kham
 from app.core.tien_ich import bay_gio_vn, tao_ma
 from app.core.xac_thuc import lay_tai_khoan_hien_tai, oauth2_scheme, tai_khoan_tu_token
-from app.models.cap_cuu import DoiCuuHo, GiamSatNguyKich, LoiMoiCapCuu, YeuCauCapCuu
+from app.models.cap_cuu import DoiCuuHo, GiamSatNguyKich, HoiChanTin, LoiMoiCapCuu, YeuCauCapCuu
 from app.models.models import BenhNhan, HoSoBenhAn, TaiKhoan
 from app.schemas.schemas import SDT as KieuSDT
 
@@ -148,6 +148,11 @@ def _khoa_yeu_cau(db: Session, ma: str) -> Optional[YeuCauCapCuu]:
     if not ma.isalnum() or len(ma) > 10:
         return None
     return db.query(YeuCauCapCuu).filter(YeuCauCapCuu.MaYeuCau == ma).with_for_update().first()
+
+
+def _bo_xac_nhan_chi_dinh(db: Session, ma: str) -> None:
+    """Ca đổi đội: đội mới phải tự xác nhận chỉ định chưa làm. Chỉ định đã làm thì giữ nguyên để không bị làm lần hai."""
+    db.query(HoiChanTin).filter(HoiChanTin.MaYeuCau == ma, HoiChanTin.Loai == "ChiDinh", HoiChanTin.NgayLam.is_(None)).update({"NgayNhan": None}, synchronize_session=False)
 
 
 def _het_han_loi_moi(db: Session, yc: YeuCauCapCuu, bay_gio) -> None:
@@ -574,6 +579,7 @@ def tra_ca(ma: str, d: DoiCuuHo = Depends(get_current_rescue), db: Session = Dep
     if lm:
         lm.TrangThai = "TuChoi"
     yc.TrangThai, yc.MaDoi, yc.NgayNhan, yc.BatDauTim = "TimBacSi", None, None, bay_gio_vn()   # tìm lại từ đầu, không tính thời gian đã chờ trước đó
+    _bo_xac_nhan_chi_dinh(db, ma)
     db.flush()
     dieu_phoi(db, yc)
     db.commit()
@@ -657,6 +663,7 @@ def thu_hoi_ca(ma: str, db: Session = Depends(get_db)):
     if lm:
         lm.TrangThai = "TuChoi"
     yc.TrangThai, yc.MaDoi, yc.NgayNhan, yc.BatDauTim = "TimBacSi", None, None, bay_gio_vn()
+    _bo_xac_nhan_chi_dinh(db, ma)
     db.flush()
     dieu_phoi(db, yc)
     db.commit()
