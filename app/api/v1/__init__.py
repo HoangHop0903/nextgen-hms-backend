@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends
 from .auth import router as auth_router
 from .cap_cuu_bac_si import router as cap_cuu_bac_si_router
+from .hoi_chan_video import router as hoi_chan_video_router
 from .hoi_chan import bac_si as hoi_chan_bac_si_router, doi as hoi_chan_doi_router
 from .goi_thoai import bac_si as goi_bac_si_router, benh_nhan as goi_benh_nhan_router
 from .quen_mat_khau import router as quen_mat_khau_router
@@ -32,6 +33,7 @@ from app.core.xac_thuc import yeu_cau_vai_tro
 api_router = APIRouter()
 api_router.include_router(auth_router, prefix="/auth", tags=["Auth"])
 api_router.include_router(hoi_chan_bac_si_router, prefix="/doctor/consult", tags=["Consult Room"])
+api_router.include_router(hoi_chan_video_router, prefix="/doctor/consult", tags=["Consult Video"])
 api_router.include_router(hoi_chan_doi_router, prefix="/rescue/consult", tags=["Consult Room"])
 api_router.include_router(cap_cuu_bac_si_router, prefix="/doctor/emergency", tags=["Doctor Emergency"])
 api_router.include_router(goi_bac_si_router, prefix="/doctor/emergency", tags=["SOS Call"])

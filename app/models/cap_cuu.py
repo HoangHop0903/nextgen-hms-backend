@@ -1,5 +1,5 @@
 """Yêu cầu cấp cứu. Nguồn sự thật: ThietKeCSDL/sql/28_cap_cuu.sql."""
-from sqlalchemy import Boolean, Column, DateTime, Float, ForeignKey, String, Text, text
+from sqlalchemy import BigInteger, Boolean, Column, DateTime, Float, ForeignKey, String, Text, text
 from sqlalchemy.types import REAL
 
 from app.core.database import Base
@@ -144,3 +144,24 @@ class HoiChanTin(Base):
     NgayNhan = Column(DateTime)
     NgayLam = Column(DateTime)
     NgayHuy = Column(DateTime)
+
+
+class HoiChanVideo(Base):
+    """Ai đang trong cuộc gọi video của phòng hội chẩn (54_hoi_chan_video.sql)."""
+    __tablename__ = 'HoiChanVideo'
+    MaYeuCau = Column(String(10), ForeignKey('YeuCauCapCuu.MaYeuCau', ondelete='CASCADE'), primary_key=True)
+    MaBacSi = Column(String(10), ForeignKey('BacSi.MaBacSi'), primary_key=True)
+    Phien = Column(String(32), nullable=False)
+    NhipLuc = Column(DateTime, nullable=False)
+
+
+class HoiChanTinHieu(Base):
+    """Offer / answer WebRTC giữa hai người trong cuộc (54_hoi_chan_video.sql)."""
+    __tablename__ = 'HoiChanTinHieu'
+    Id = Column(BigInteger, primary_key=True, autoincrement=True)
+    MaYeuCau = Column(String(10), ForeignKey('YeuCauCapCuu.MaYeuCau', ondelete='CASCADE'), nullable=False)
+    TuPhien = Column(String(32), nullable=False)
+    DenPhien = Column(String(32), nullable=False)
+    Loai = Column(String(6), nullable=False)
+    Sdp = Column(Text, nullable=False)
+    NgayTao = Column(DateTime, nullable=False)

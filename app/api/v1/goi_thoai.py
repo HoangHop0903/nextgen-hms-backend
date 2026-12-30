@@ -8,8 +8,7 @@
 
 Máy chủ chỉ chuyển SDP; tiếng nói đi thẳng giữa hai máy hoặc qua TURN, không ghi âm. Cuộc gọi tự coi là đã kết thúc khi
 đổ chuông quá HAN_CHUONG giây, một bên mất liên lạc quá HAN_MAT giây, ca kết thúc hoặc bác sĩ đổi.
-Cấu hình TURN qua biến môi trường TURN_URLS (cách nhau dấu phẩy), TURN_USERNAME, TURN_CREDENTIAL."""
-import os
+Cấu hình TURN: xem app/core/turn.py."""
 import secrets
 from datetime import timedelta
 from typing import Optional
@@ -26,6 +25,7 @@ from app.core.bac_si_cap_cuu import bac_si_nhan
 from app.core.database import get_db
 from app.core.gioi_han import GioiHan
 from app.core.tien_ich import bay_gio_vn
+from app.core.turn import may_chu_ice
 from app.models.cap_cuu import CuocGoiSos, YeuCauCapCuu
 from app.models.models import BacSi, BenhNhan
 
@@ -35,6 +35,7 @@ HAN_GOI_LAI = 10               # máy của chính mình im quá lâu (tải l�
 SDP_TOI_DA = 20000
 GIOI_HAN_HOI = GioiHan(toi_da=240, cua_so_giay=60)   # bác sĩ giữ nhiều ca thì mỗi ca hỏi ~24 lần/phút
 GIOI_HAN_GOI = GioiHan(toi_da=12, cua_so_giay=10 * 60)
+GIOI_HAN_ICE = GioiHan(toi_da=30, cua_so_giay=10 * 60)   # mỗi lần là một lần xin mật khẩu TURN bên ngoài
 
 benh_nhan, bac_si = APIRouter(), APIRouter()
 
@@ -119,17 +120,12 @@ def nguoi_ma(vai: str, nguoi) -> str:
 
 
 def _ice(db: Session, ma: str, vai: str, nguoi) -> dict:
-    GIOI_HAN_HOI.chan_neu_vuot(vai + nguoi_ma(vai, nguoi)); GIOI_HAN_HOI.ghi(vai + nguoi_ma(vai, nguoi))
+    GIOI_HAN_ICE.chan_neu_vuot(vai + nguoi_ma(vai, nguoi)); GIOI_HAN_ICE.ghi(vai + nguoi_ma(vai, nguoi))
     _, bs = _ca(db, ma, vai, nguoi)
     if bs is None:
         raise HTTPException(status_code=409, detail="Chưa có bác sĩ nhận tư vấn ca này")
-    ds = [{"urls": ["stun:stun.l.google.com:19302"]}]
-    urls = [u.strip() for u in os.environ.get("TURN_URLS", "").split(",") if u.strip()]
-    ten, mk = os.environ.get("TURN_USERNAME", "").strip(), os.environ.get("TURN_CREDENTIAL", "").strip()
-    co_turn = bool(urls and ten and mk)
-    if co_turn:
-        ds.append({"urls": urls, "username": ten, "credential": mk})
-    return {"iceServers": ds, "coTrungChuyen": co_turn}
+    db.rollback()   # không giữ giao dịch mở trong lúc gọi Cloudflare
+    return may_chu_ice()
 
 
 def _goi(db: Session, ma: str, vai: str, nguoi, sdp: str) -> dict:
